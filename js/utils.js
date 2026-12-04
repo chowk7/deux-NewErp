@@ -878,7 +878,7 @@ window.Utils = {
      * @param {number} [context.total]   - 전체 건수
      * @param {Object} [context.order]   - 요약 표시할 주문 (customerName, productName, optionName, quantity, orderAmount, orderNumber, orderDate)
      * @param {boolean} [context.allowApplyToRest] - "나머지 전부 동일 적용" 버튼 표시 여부
-     * @returns {Promise<{purchasePath, purchasePathDetail, commissionRate, warranty, applyToRest}|null>}
+     * @returns {Promise<{purchasePath, purchasePathDetail, installmentMonths, commissionRate, warranty, applyToRest}|null>}
      *          취소(또는 닫기) 시 null 반환
      */
     showAdditionalOrderModal(orderData = {}, context = {}) {
@@ -955,6 +955,12 @@ window.Utils = {
                                     <option value="">선택하세요</option>
                                 </select>
                             </div>
+                            <div id="addl-installmentWrap">
+                                <label style="display:block; font-weight:500; margin-bottom:0.25rem;">할부 개월수 <span style="color:#6b7280;font-weight:400;font-size:12px;">(자사몰 · 선택 안 하면 24개월)</span></label>
+                                <select id="addl-installmentMonths" style="width:100%; padding:0.5rem; border:1px solid #d1d5db; border-radius:0.375rem;">
+                                    ${window.InstallmentCommission ? window.InstallmentCommission.optionsHtml(orderData.installmentMonths) : ''}
+                                </select>
+                            </div>
                             <div>
                                 <label style="display:block; font-weight:500; margin-bottom:0.25rem;">수수료율(%)</label>
                                 <input id="addl-commissionRate" type="number" min="0" max="100" step="0.1"
@@ -999,10 +1005,22 @@ window.Utils = {
             pathSelect.addEventListener('change', updateDetailOptions);
             updateDetailOptions();
 
+            // 자사몰 할부 개월수 ↔ 수수료율 자동 입력 (공식 온라인 스토어일 때만 표시)
+            const monthsSelect = wrapper.querySelector('#addl-installmentMonths');
+            const IC = window.InstallmentCommission;
+            const installmentBinding = IC
+                ? IC.bindForm({ detailSelect, monthsSelect, rateInput: commInput,
+                    wrap: wrapper.querySelector('#addl-installmentWrap') }, { isNew: true })
+                : null;
+            if (!IC) wrapper.querySelector('#addl-installmentWrap')?.remove();
+            pathSelect.addEventListener('change', () => installmentBinding?.sync(true));
+
             const readValues = (applyToRest) => ({
                 purchasePath:       pathSelect.value,
                 purchasePathDetail: detailSelect.value,
-                commissionRate:     commInput.value ? parseFloat(commInput.value) : 0,
+                installmentMonths:  IC && IC.isOwnMall(detailSelect.value) ? IC.normalizeMonths(monthsSelect.value) : null,
+                // 자사몰에서 수수료율을 비우면 null → 저장 시 개월수별 수수료율
+                commissionRate:     commInput.value ? parseFloat(commInput.value) : (IC && IC.isOwnMall(detailSelect.value) ? null : 0),
                 warranty:           warrantySelect.value,
                 applyToRest:        !!applyToRest
             });
