@@ -334,6 +334,8 @@
             const dateStr = orderDate ? `${orderDate.getMonth() + 1}.${String(orderDate.getDate()).padStart(2, '0')}` : '-';
             const amount = (o.salesAmount ?? '') !== '' ? o.salesAmount : o.orderAmount;
             const path = [o.purchasePath, o.purchasePathDetail].filter(Boolean);
+            const inst = window.InstallmentCommission ? window.InstallmentCommission.displayLabel(o) : '';
+            if (inst && path.length > 1) path[1] = `${path[1]}·${inst}`;
             const pathStr = path.length > 1 ? `${path[0]}(${path[1]})` : (path[0] || '');
             const meta = [dateStr, pathStr, o.orderNumber ? `#${o.orderNumber}` : '', overdue ? `${days}일 경과` : '']
                 .filter(Boolean).map(escapeHtml).join(' · ');

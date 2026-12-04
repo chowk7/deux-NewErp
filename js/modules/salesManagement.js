@@ -37,6 +37,8 @@ window.SalesManagementModule = {
           options: [] },
         { key: 'salesman',        label: '판매직원',      type: 'text',   defaultRequired: false },
         { key: 'commissionRate',  label: '수수료율(%)',   type: 'number', defaultRequired: false },
+        // 자사몰(공식 온라인 스토어) 할부 개월수 0~24 — 없으면 '기타'(기존 주문). js/modules/installmentCommission.js
+        { key: 'installmentMonths', label: '할부개월(자사몰)', type: 'installment', defaultRequired: false },
         { key: 'recipient',       label: '수령인',        type: 'text',   defaultRequired: false },
         { key: 'phone',           label: '연락처',        type: 'text',   defaultRequired: false },
         { key: 'address',         label: '주소',          type: 'text',   defaultRequired: false },
@@ -95,6 +97,7 @@ window.SalesManagementModule = {
 
     async init() {
         await this.loadPurchasePathDetailSettings();
+        await window.InstallmentCommission?.loadRates();
 
         // 통합 CSV 필드 초기화 (매출 + 제조원가 + 주문관리)
         this.INTEGRATED_CSV_FIELDS = [
@@ -452,6 +455,16 @@ window.SalesManagementModule = {
                                                 </datalist>
                                             </div>
                                         `;
+                                    } else if (f.key === 'installmentMonths') {
+                                        if (!window.InstallmentCommission) return '';
+                                        return `
+                                            <div style="display: flex; flex-direction: column; gap: 2px;" class="sync-installment-wrap">
+                                                <label style="font-size: 12px; color: #666;">${f.label}</label>
+                                                <select name="order_${idx}_${f.key}" style="padding: 6px; border: 1px solid #ccc; border-radius: 4px;">
+                                                    ${window.InstallmentCommission.optionsHtml(order.installmentMonths)}
+                                                </select>
+                                            </div>
+                                        `;
                                     } else if (f.key === 'purchasePathDetail') {
                                         return `
                                             <div style="display: flex; flex-direction: column; gap: 2px;">
@@ -529,6 +542,24 @@ window.SalesManagementModule = {
         }
 
         this.initDetailedSyncPurchasePathFields(wrapper, orders);
+
+        // 자사몰 할부 개월수 ↔ 수수료율 (공식 온라인 스토어 선택 시에만 표시)
+        this._syncInstallmentBindings = [];
+        if (window.InstallmentCommission) {
+            await window.InstallmentCommission.loadRates(true);
+            orders.forEach((order, idx) => {
+                const monthsSelect = wrapper.querySelector(`[name="order_${idx}_installmentMonths"]`);
+                const purchaseSelect = wrapper.querySelector(`[name="order_${idx}_purchasePath"]`);
+                const binding = window.InstallmentCommission.bindForm({
+                    detailSelect: wrapper.querySelector(`[name="order_${idx}_purchasePathDetail"]`),
+                    monthsSelect,
+                    rateInput: wrapper.querySelector(`[name="order_${idx}_commissionRate"]`),
+                    wrap: monthsSelect?.closest('.sync-installment-wrap')
+                }, { isNew: true });
+                purchaseSelect?.addEventListener('change', () => binding.sync(true));
+                this._syncInstallmentBindings[idx] = binding;
+            });
+        }
     },
 
     async saveDetailedSyncOrders(originalOrders, productOptions = []) {
@@ -609,6 +640,16 @@ window.SalesManagementModule = {
                 
                 // 이미지 필드 제거 (별도 업데이트 했으므로)
                 delete updated.photos;
+
+                // 자사몰 할부 개월수: 미선택 시 24, 수수료율 칸 값 유지(비면 개월수별 수수료율). 자사몰 아니면 필드 없음
+                const IC = window.InstallmentCommission;
+                if (IC) {
+                    const patched = IC.applyToNewOrder(updated, IC.cachedRates(), { keepRate: true });
+                    Object.keys(updated).forEach(k => { if (!(k in patched)) delete updated[k]; });
+                    Object.assign(updated, patched);
+                } else {
+                    delete updated.installmentMonths;
+                }
                 
                 return {
                     ...updated,
@@ -823,7 +864,7 @@ window.SalesManagementModule = {
     },
 
     openOrderDisplaySettings() {
-        const defaultKeys = ['orderDate', 'orderNumber', 'customerName', 'productName', 'orderAmount', 'salesAmount'];
+        const defaultKeys = ['orderDate', 'orderNumber', 'customerName', 'productName', 'orderAmount', 'salesAmount', 'installmentMonths'];
         window.Utils.openDisplayFieldsModal('orders', this.ORDER_FIELDS,
             () => this.loadOrders(),
             defaultKeys);
@@ -877,6 +918,9 @@ window.SalesManagementModule = {
     },
 
     getOrderFilterValue(order, key) {
+        if (key === 'installmentMonths') {
+            return window.InstallmentCommission ? window.InstallmentCommission.displayLabel(order) : '';
+        }
         const field = this.ORDER_FIELDS.find((item) => item.key === key);
         let value = order?.[key];
 
@@ -1219,6 +1263,12 @@ window.SalesManagementModule = {
     },
 
     getComparableOrderValue(order, column) {
+        if (column === 'installmentMonths') {
+            const IC = window.InstallmentCommission;
+            if (!IC || !IC.isOwnMall(order)) return -2;
+            const m = IC.normalizeMonths(order?.installmentMonths);
+            return m === null ? -1 : m;
+        }
         let value = order?.[column];
         if (value?.toDate) value = value.toDate();
         return value;
@@ -1274,7 +1324,7 @@ window.SalesManagementModule = {
         if (!tbody) return;
 
         // 기본 표시 필드 (표시항목 설정이 없을 때)
-        const defaultDisplayFields = ['orderDate', 'orderNumber', 'customerName', 'productName', 'orderAmount', 'salesAmount', 'expectedProfit'];
+        const defaultDisplayFields = ['orderDate', 'orderNumber', 'customerName', 'productName', 'orderAmount', 'salesAmount', 'expectedProfit', 'installmentMonths'];
 
         // sessionStorage에서 선택된 필드 로드
         const displayFieldKeys = window.Utils.getDisplayFields('orders',
@@ -1321,6 +1371,16 @@ window.SalesManagementModule = {
                 if (!field) return '<td>-</td>';
 
                 let val = o[key];
+
+                // 자사몰 할부 개월수: 개월수 없는 자사몰 주문은 '기타'
+                if (key === 'installmentMonths') {
+                    val = window.InstallmentCommission ? window.InstallmentCommission.displayLabel(o) : '';
+                    if (badgePending) {
+                        badgePending = false;
+                        return `<td>${OC ? OC.badgeHtml(o) : '[구매취소]'}${val || '-'}</td>`;
+                    }
+                    return `<td style="white-space:nowrap;${val === '기타' ? 'color:#9ca3af;' : ''}">${val || '-'}</td>`;
+                }
 
                 // 상태(체크박스) 타입
                 if (field.type === 'status') {
@@ -1735,6 +1795,16 @@ window.SalesManagementModule = {
                              <datalist id="salesman-list">
                                 ${opts}
                              </datalist>`;
+                } else if (f.key === 'installmentMonths') {
+                    // 자사몰 할부 개월수: 신규는 24개월 기본, 개월수가 없는 기존 주문은 '기타' 유지
+                    const IC = window.InstallmentCommission;
+                    const hasMonths = IC ? IC.normalizeMonths(order?.installmentMonths) !== null : false;
+                    input = IC
+                        ? `<select name="${f.key}" id="installmentMonthsSelect">
+                                ${IC.optionsHtml(order ? order.installmentMonths : null, { allowEtc: !!order && !hasMonths })}
+                           </select>
+                           <small style="color:#6b7280;font-size:0.75rem;">공식 온라인 스토어만 · 고르면 수수료율 자동 입력</small>`
+                        : '';
                 } else if (f.key === 'purchasePathDetail') {
                     input = `<select name="${f.key}" class="purchase-detail-select">
                                 ${this.buildPurchasePathDetailOptionsHtml(order?.purchasePath || '온라인', val)}
@@ -1827,6 +1897,10 @@ window.SalesManagementModule = {
             </div>
         </div>`;
 
+        // 자사몰 할부 개월수 ↔ 수수료율 자동 입력 (모달 생성 후 연결)
+        let installmentBinding = null;
+        if (window.InstallmentCommission) await window.InstallmentCommission.loadRates(true);
+
         const wrapper = window.Utils.openModal(
             orderId ? '주문 수정' : '주문 추가',
             body,
@@ -1897,6 +1971,18 @@ window.SalesManagementModule = {
                     if (data[k] !== undefined) data[k] = parseFloat(data[k]) || 0;
                 });
 
+                // 자사몰 할부 개월수: 신규는 미선택 시 24개월 + 개월수별 수수료율, 수정은 '기타'면 필드를 건드리지 않음
+                const IC = window.InstallmentCommission;
+                if (IC) {
+                    const patched = orderId
+                        ? IC.applyToEditedOrder(data, order, firebase.firestore.FieldValue.delete())
+                        : IC.applyToNewOrder(data, IC.cachedRates(), { keepRate: !!installmentBinding?.isRateTouched() });
+                    Object.keys(data).forEach(k => { if (!(k in patched)) delete data[k]; });
+                    Object.assign(data, patched);
+                } else {
+                    delete data.installmentMonths;
+                }
+
                 // 이미지 Firebase Storage 업로드 및 경로 저장
                 const images = {};
                 const fileFields = ['img_salesReceipt', 'img_orderSheet'];
@@ -1964,6 +2050,9 @@ window.SalesManagementModule = {
                         });
                         if (stonePatch) {
                             Object.assign(data, stonePatch, DSC.buildProfitPatch({ ...merged, ...stonePatch }));
+                        } else if ((parseFloat(order?.commissionRate) || 0) !== (parseFloat(merged.commissionRate) || 0)) {
+                            // 수수료율이 바뀐 경우(예: 할부 개월수 변경) 입력완료 주문의 매출이익도 함께 갱신
+                            Object.assign(data, DSC.buildProfitPatch(merged));
                         }
                     } else if (DSC.hasManual(deptStoneManual)) {
                         // 신규 주문: 수동값만 넣어 두고, 저장·나석 자동입력 후 applyToSavedOrder 에서 계산
@@ -2377,9 +2466,20 @@ window.SalesManagementModule = {
             this.updatePurchasePathDetailSelect(detailSelect, purchasePath, selectedValue);
         };
 
+        if (window.InstallmentCommission) {
+            const monthsSelect = wrapper.querySelector('#installmentMonthsSelect');
+            installmentBinding = window.InstallmentCommission.bindForm({
+                detailSelect: wrapper.querySelector('[name="purchasePathDetail"]'),
+                monthsSelect,
+                rateInput: wrapper.querySelector('[name="commissionRate"]'),
+                wrap: monthsSelect?.closest('.form-group')
+            }, { isNew: !orderId });
+        }
+
         if (purchaseSelect) {
             purchaseSelect.addEventListener('change', (e) => {
                 updatePurchasePathDetailOptions(e.target.value, '');
+                installmentBinding?.sync(true);
             });
         }
 
@@ -2841,6 +2941,7 @@ window.SalesManagementModule = {
                 row.orderDate = row.orderDate.toDate().toLocaleDateString('ko-KR');
             }
             STATUS_KEYS.forEach(k => { row[k] = row[k] === true ? 'Y' : 'N'; });
+            if (window.InstallmentCommission) row.installmentMonths = window.InstallmentCommission.csvValue(o);
             this._formatCancelCsvRow(row);
             return row;
         });
@@ -2857,6 +2958,10 @@ window.SalesManagementModule = {
                     const d = new Date(row.orderDate);
                     row.orderDate = isNaN(d) ? null : firebase.firestore.Timestamp.fromDate(d);
                 }
+                // 할부 개월수: 빈값·'기타'는 필드 없음(기본 24 적용 안 함 — CSV 는 기존 데이터 재업로드에 쓰임)
+                // 수수료율 칸이 비어 있으면 개월수별 수수료율 (숫자 변환 전에 판단)
+                if (window.InstallmentCommission) window.InstallmentCommission.applyToCsvRow(row, window.InstallmentCommission.cachedRates());
+                else delete row.installmentMonths;
                 ['orderAmount','salesAmount','commissionRate'].forEach(k => {
                     if (row[k] !== undefined) row[k] = parseFloat(String(row[k]).replace(/,/g, '')) || 0;
                 });
@@ -2892,6 +2997,7 @@ window.SalesManagementModule = {
             ['inputCompleted', 'stoneRequested', 'workshopRequested', 'productionComplete', 'shippingReady', 'delivered'].forEach(k => {
                 row[k] = row[k] === true ? 'Y' : 'N';
             });
+            if (window.InstallmentCommission) row.installmentMonths = window.InstallmentCommission.csvValue(o);
             this._formatCancelCsvRow(row);
             return row;
         });
@@ -3018,6 +3124,11 @@ window.SalesManagementModule = {
                                 row[k] = isNaN(d) ? null : firebase.firestore.Timestamp.fromDate(d);
                             }
                         });
+
+                        // 할부 개월수: 빈값·'기타'는 필드 없음 (기존 데이터 재업로드 시 24로 바뀌지 않도록)
+                        // 수수료율 칸이 비어 있으면 개월수별 수수료율 (숫자 변환 전에 판단)
+                        if (window.InstallmentCommission) window.InstallmentCommission.applyToCsvRow(row, window.InstallmentCommission.cachedRates());
+                        else delete row.installmentMonths;
 
                         ['orderAmount','salesAmount','commissionRate','productWeight','stoneWeight',
                          'goldWeight14k','goldWeightPure','goldMarketPrice','goldValue_auto','settingCost','laborCost',

@@ -608,7 +608,15 @@ window.ImwebIntegrationModule = {
             const total = ordered.length;
 
             // 직전 입력값을 다음 건의 기본값으로 사용 (아임웹 = 자사몰이므로 첫 건은 온라인/공식 온라인 스토어 기본)
-            let lastInfo = { purchasePath: '온라인', purchasePathDetail: '공식 온라인 스토어', commissionRate: 0, warranty: '' };
+            // 자사몰 할부 개월수 기본 24개월 + 개월수별 수수료율 (settings/installmentCommission)
+            const IC = window.InstallmentCommission;
+            if (IC) await IC.loadRates(true);
+            let lastInfo = {
+                purchasePath: '온라인', purchasePathDetail: '공식 온라인 스토어',
+                installmentMonths: IC ? IC.DEFAULT_MONTHS : null,
+                commissionRate: IC ? IC.rateFor(IC.DEFAULT_MONTHS, IC.cachedRates()) : 0,
+                warranty: ''
+            };
             let applyToRest = false;
 
             for (let i = 0; i < total; i++) {
@@ -637,6 +645,14 @@ window.ImwebIntegrationModule = {
 
                 const docRef = collection.doc();
                 savedDocRefs.push(docRef);
+                // 자사몰이면 installmentMonths(미선택 24) 저장, 수수료율은 모달 값 유지(비면 개월수별 수수료율)
+                const installmentPatch = IC
+                    ? IC.applyToNewOrder({
+                        purchasePathDetail: additionalInfo.purchasePathDetail || '',
+                        installmentMonths: additionalInfo.installmentMonths,
+                        commissionRate: additionalInfo.commissionRate
+                    }, IC.cachedRates(), { keepRate: true })
+                    : {};
                 batch.set(docRef, {
                     orderDate:    firebase.firestore.Timestamp.fromDate(new Date(order.orderDate)),
                     orderNumber:  order.orderNumber,
@@ -658,6 +674,9 @@ window.ImwebIntegrationModule = {
                     purchasePath:        additionalInfo.purchasePath || '',
                     purchasePathDetail:  additionalInfo.purchasePathDetail || '',
                     commissionRate:      additionalInfo.commissionRate || 0,
+                    ...(IC && IC.isOwnMall(installmentPatch)
+                        ? { installmentMonths: installmentPatch.installmentMonths, commissionRate: installmentPatch.commissionRate }
+                        : {}),
                     warranty:            additionalInfo.warranty || '',
                     stoneRequested:     false,
                     workshopRequested:  false,

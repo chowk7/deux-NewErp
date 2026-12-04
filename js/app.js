@@ -20,6 +20,7 @@ class DiamonJewelryApp {
             { id: 'option-charges', label: '각줄추가금액', section: '가격관리' },
             { id: 'price-settings', label: '가격옵션', section: '가격관리' },
             { id: 'stone-payment-settings', label: '나석 결제가 설정', section: '가격관리' },
+            { id: 'installment-commission', label: '자사몰 할부 수수료율', section: '가격관리' },
             { id: 'orders', label: '매출표', section: '매출관리' },
             { id: 'manufacturing-costs', label: '제조원가표', section: '매출관리' },
             { id: 'admin-expenses', label: '판관비', section: '매출관리' },
@@ -188,6 +189,7 @@ class DiamonJewelryApp {
             'option-charges': 'optionChargesContent',
             'price-settings': 'priceSettingsContent',
             'stone-payment-settings': 'stonePaymentSettingsContent',
+            'installment-commission': 'installmentCommissionContent',
             'orders': 'ordersContent',
             'manufacturing-costs': 'manufacturingCostsContent',
             'admin-expenses': 'adminExpensesContent',
@@ -220,6 +222,8 @@ class DiamonJewelryApp {
                         window.PriceManagementModule.loadData(menuId);
                     } else if (window.DeptStoneCommission && menuId === 'stone-payment-settings') {
                         await window.DeptStoneCommission.loadSettingsMenu();
+                    } else if (window.InstallmentCommission && menuId === 'installment-commission') {
+                        await window.InstallmentCommission.SettingsMenu.load();
                     } else if (window.SalesManagementModule && menuId === 'orders') {
                         await window.SalesManagementModule.loadOrders();
                     } else if (window.ProductRatesModule && menuId === 'product-rates') {
