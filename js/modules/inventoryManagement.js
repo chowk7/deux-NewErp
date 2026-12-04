@@ -4,6 +4,8 @@
  * 원본 데이터: 매장관리 프로그램(DI_store_mangement)의 재고 컬렉션을 그대로 사용한다.
  *   - popup_inventory_items : 재고 1문서 = 실물 1개 (id, productName, category, color, size, status, notes,
  *                             createdAt, updatedAt, updatedBy) — 매장관리 app.js와 같은 형식으로만 쓴다.
+ *     productWeight (2026-12-04, ERP 추가): 제품중량 g, 숫자(소수 2자리). 선택 입력 — 없으면 빈칸 표시.
+ *       매장관리 앱은 이 필드를 읽지 않으며, 수정은 update()라 매장관리에서 고쳐도 지워지지 않는다.
  *     숨김·삭제 필드 (2026-11-08, 매장관리도 같은 규칙):
  *       hiddenAt       : 숨김 상태(재작업·재판매·삭제)로 바뀐 일시. 숨김끼리 이동할 때는 유지, 숨김 해제 시 제거
  *       hiddenAtManual : 숨김일을 사람이 직접 고친 경우 true
@@ -272,6 +274,7 @@ window.InventoryManagementModule = {
         const head = `
             <tr>
                 <th>제품명</th><th>종류</th><th>색상</th><th>사이즈</th>
+                <th style="text-align:right;">제품중량(g)</th>
                 <th style="text-align:center;">상태</th><th>기타</th>
                 <th style="text-align:right;">제조가격</th>
                 <th style="text-align:right;color:#9ca3af;font-weight:500;">구 ERP 제조가격(참고)</th>
@@ -298,7 +301,7 @@ window.InventoryManagementModule = {
                     <thead>${head}</thead>
                     <tbody>
                         ${visibleItems.length === 0
-                            ? `<tr><td colspan="9" style="text-align:center;color:#9ca3af;padding:20px;">${this.searchQuery || this.categoryFilter !== '전체' ? '검색 결과가 없습니다.' : '등록된 재고가 없습니다.'}</td></tr>`
+                            ? `<tr><td colspan="10" style="text-align:center;color:#9ca3af;padding:20px;">${this.searchQuery || this.categoryFilter !== '전체' ? '검색 결과가 없습니다.' : '등록된 재고가 없습니다.'}</td></tr>`
                             : visibleItems.map(i => this.renderRow(i)).join('')}
                     </tbody>
                 </table>
@@ -313,6 +316,7 @@ window.InventoryManagementModule = {
                     <table id="inventoryHiddenTable" class="data-table"><thead>
                         <tr>
                             <th>제품명</th><th>종류</th><th>색상</th><th>사이즈</th>
+                            <th style="text-align:right;">제품중량(g)</th>
                             <th style="text-align:center;">상태</th>
                             <th style="text-align:center;">숨김일</th><th style="text-align:center;">삭제일</th>
                             <th>기타</th><th style="text-align:right;">제조가격</th>
@@ -339,6 +343,7 @@ window.InventoryManagementModule = {
                 <td style="font-size:12px;">${this.esc(item.category || '기타')}</td>
                 <td style="font-size:12px;">${this.esc(item.color || '-')}</td>
                 <td style="font-size:12px;">${this.esc(item.size || '-')}</td>
+                <td class="inv-weight" style="text-align:right;font-size:12px;white-space:nowrap;">${this.esc(this.weightText(item))}</td>
                 <td style="text-align:center;">
                     <span style="padding:2px 10px;border-radius:12px;font-size:12px;font-weight:600;background:${style.bg};color:${style.color};white-space:nowrap;">${this.esc(st)}</span>
                 </td>
@@ -381,6 +386,7 @@ window.InventoryManagementModule = {
                 <td style="font-size:12px;">${this.esc(item.category || '기타')}</td>
                 <td style="font-size:12px;">${this.esc(item.color || '-')}</td>
                 <td style="font-size:12px;">${this.esc(item.size || '-')}</td>
+                <td class="inv-weight" style="text-align:right;font-size:12px;white-space:nowrap;">${this.esc(this.weightText(item))}</td>
                 <td style="text-align:center;">
                     <span style="padding:2px 10px;border-radius:12px;font-size:12px;font-weight:600;background:${style.bg};color:${style.color};white-space:nowrap;">${this.esc(st)}</span>
                     ${isDeleted && item.prevStatus ? `<div style="font-size:11px;color:#9ca3af;margin-top:2px;">이전: ${this.esc(item.prevStatus)}</div>` : ''}
@@ -486,6 +492,9 @@ window.InventoryManagementModule = {
             <div class="form-group"><label>색상</label>${this.selectHtml('color', this.COLOR_OPTIONS, item.color || '', '-- 색상 선택 --')}</div>
             <div class="form-group"><label>사이즈</label>
                 <input type="text" name="size" id="invForm_size" value="${this.esc(item.size || '')}" placeholder="예: 14, 15.5, Free"></div>
+            <div class="form-group"><label>제품중량 (g) <span style="font-size:11px;color:#6b7280;">선택 · 소수 2자리까지</span></label>
+                <input type="number" name="productWeight" id="invForm_productWeight" min="0" step="0.01" inputmode="decimal"
+                    value="${this.esc(item.productWeight ?? '')}" placeholder="예: 3.25"></div>
             <div class="form-group"><label>상태</label>${this.selectHtml('status', statuses, item.status || '입고중')}</div>
             <div class="form-group"><label>기타</label>
                 <input type="text" name="notes" id="invForm_notes" value="${this.esc(item.notes || '')}" placeholder="비고"></div>
@@ -493,6 +502,19 @@ window.InventoryManagementModule = {
                 <input type="number" name="manufacturingPrice" id="invForm_manufacturingPrice" min="0" step="1" value="${cost !== null ? cost : ''}"></div>
             ${isNew ? `<div class="form-group"><label>추가 개수 <span style="font-size:11px;color:#6b7280;">(같은 제품 여러 개 동시 등록)</span></label>
                 <input type="number" name="count" id="invForm_count" value="1" min="1" max="99"></div>` : ''}`;
+    },
+
+    // 제품중량(g): 빈값 → null, 0 이상 숫자 → 소수 2자리 반올림, 그 외 → NaN
+    parseWeight(v) {
+        if (v === undefined || v === null || String(v).trim() === '') return null;
+        const n = Number(String(v).replace(/[,\sg]/gi, ''));
+        if (!Number.isFinite(n) || n < 0) return NaN;
+        return Math.round(n * 100) / 100;
+    },
+
+    weightText(item) {
+        const w = this.parseWeight(item?.productWeight);
+        return w === null || Number.isNaN(w) ? '' : `${w.toLocaleString('ko-KR', { maximumFractionDigits: 2 })}g`;
     },
 
     parsePrice(v) {
@@ -627,6 +649,8 @@ window.InventoryManagementModule = {
             if (!productName) this.fail('제품명을 입력해주세요.');
             const price = this.parsePrice(data.manufacturingPrice);
             if (Number.isNaN(price)) this.fail('제조가격은 0 이상의 숫자로 입력해주세요.');
+            const weight = this.parseWeight(data.productWeight);
+            if (Number.isNaN(weight)) this.fail('제품중량은 0 이상의 숫자(g)로 입력해주세요.');
             const count = Math.max(1, Math.min(99, parseInt(data.count, 10) || 1));
             await this.createItems([{
                 productName,
@@ -635,7 +659,7 @@ window.InventoryManagementModule = {
                 size: (data.size || '').trim(),
                 status: data.status || '입고중',
                 notes: (data.notes || '').trim(),
-                price, count,
+                weight, price, count,
             }]);
             w.remove();
             window.Utils.showNotification(`${count}개 추가 완료`, 'success');
@@ -657,6 +681,7 @@ window.InventoryManagementModule = {
                 batch.set(db.collection(this.COL_ITEMS).doc(id), {
                     id, productName: e.productName, category: e.category, color: e.color, size: e.size,
                     status: e.status, notes: e.notes, createdAt: now, updatedAt: now, updatedBy: performer,
+                    ...(e.weight !== null && e.weight !== undefined && !Number.isNaN(e.weight) ? { productWeight: e.weight } : {}),
                     ...(this.isHidden(e.status) ? { hiddenAt: now, hiddenAtManual: false } : {}),
                 });
                 batch.set(db.collection(this.COL_LOGS).doc(), {
@@ -693,6 +718,11 @@ window.InventoryManagementModule = {
             if (!productName) this.fail('제품명을 입력해주세요.');
             const price = this.parsePrice(data.manufacturingPrice);
             if (Number.isNaN(price)) this.fail('제조가격은 0 이상의 숫자로 입력해주세요.');
+            const weight = this.parseWeight(data.productWeight);
+            if (Number.isNaN(weight)) this.fail('제품중량은 0 이상의 숫자(g)로 입력해주세요.');
+            // 제품중량: 입력하면 저장, 비우면 원래 값이 있을 때만 필드 삭제 (없던 문서는 건드리지 않음)
+            const hadWeight = item.productWeight !== undefined && item.productWeight !== null && item.productWeight !== '';
+            const weightPatch = weight !== null ? { productWeight: weight } : (hadWeight ? { productWeight: this.fieldDelete() } : {});
             const newStatus = data.status || '입고중';
             const fromStatus = item.status || '입고중';
             const now = new Date();
@@ -706,6 +736,7 @@ window.InventoryManagementModule = {
                 size: (data.size || '').trim(),
                 status: newStatus,
                 notes: (data.notes || '').trim(),
+                ...weightPatch,
                 updatedAt: now,
                 updatedBy: performer,
                 ...(newStatus !== fromStatus ? this.hiddenFieldsFor(fromStatus, newStatus, now) : {}),
@@ -1001,6 +1032,7 @@ window.InventoryManagementModule = {
             { key: 'category', label: '종류', type: 'text' },
             { key: 'color', label: '색상', type: 'text' },
             { key: 'size', label: '사이즈', type: 'text' },
+            { key: 'productWeight', label: '제품중량(g)', type: 'text' },
             { key: 'status', label: '상태', type: 'text' },
             { key: 'notes', label: '기타', type: 'text' },
             { key: 'manufacturingPrice', label: '제조가격', type: 'text' },
@@ -1012,6 +1044,7 @@ window.InventoryManagementModule = {
         const fields = [
             { key: 'productName', label: '제품명' }, { key: 'category', label: '종류' },
             { key: 'color', label: '색상' }, { key: 'size', label: '사이즈' },
+            { key: 'productWeight', label: '제품중량(g)' },
             { key: 'status', label: '상태' }, { key: 'notes', label: '기타' },
             { key: 'hiddenDate', label: '숨김일' }, { key: 'deletedDate', label: '삭제일' },
             { key: 'manufacturingPrice', label: '제조가격' }, { key: 'costSource', label: '제조가격 출처' },
@@ -1024,6 +1057,7 @@ window.InventoryManagementModule = {
             const c = this.costs[i.id];
             return {
                 productName: i.productName || '', category: i.category || '기타', color: i.color || '', size: i.size || '',
+                productWeight: (() => { const w = this.parseWeight(i.productWeight); return w === null || Number.isNaN(w) ? '' : w; })(),
                 status: i.status || '입고중', notes: i.notes || '',
                 hiddenDate: this.kstDate(i.hiddenAt), deletedDate: this.kstDate(i.deletedAt),
                 manufacturingPrice: c ? Math.round(Number(c.manufacturingPrice) || 0) : '',
@@ -1049,12 +1083,14 @@ window.InventoryManagementModule = {
                 const category = String(r.category || '').trim() || '기타';
                 const price = this.parsePrice(r.manufacturingPrice);
                 if (Number.isNaN(price)) { errors.push(`${idx + 2}행: 제조가격 숫자 오류`); return; }
+                const weight = this.parseWeight(r.productWeight);
+                if (Number.isNaN(weight)) { errors.push(`${idx + 2}행: 제품중량 숫자 오류`); return; }
                 const count = Math.max(1, Math.min(99, parseInt(r.count, 10) || 1));
                 entries.push({
                     productName,
                     category: this.CATEGORY_OPTIONS.includes(category) ? category : '기타',
                     color: String(r.color || '').trim(), size: String(r.size || '').trim(),
-                    status, notes: String(r.notes || '').trim(), price, count,
+                    status, notes: String(r.notes || '').trim(), weight, price, count,
                 });
             });
             if (errors.length) throw new Error(errors.slice(0, 5).join(', ') + (errors.length > 5 ? ` 외 ${errors.length - 5}건` : ''));
