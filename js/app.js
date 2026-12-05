@@ -525,9 +525,12 @@ class DiamonJewelryApp {
                 return;
             }
 
-            const badge = v => v
-                ? `<span style="color:#10b981;font-weight:600;">✓</span>`
-                : `<span style="color:#d1d5db;">○</span>`;
+            // 작업 상태 체크박스 (2026-12-05) — 매출표 접근 권한자만 수정, 나머지는 표시만
+            const DS = window.DashboardStatus;
+            const editable = !!DS && this.canAccessMenu('orders');
+            const cell = (o, key) => DS
+                ? DS.cellHtml(o, key, editable)
+                : (o[key] ? `<span style="color:#10b981;font-weight:600;">✓</span>` : `<span style="color:#d1d5db;">○</span>`);
 
             tbody.innerHTML = rows.map(o => {
                 const orderDate = o.orderDate?.toDate ? new Date(o.orderDate.toDate()) : null;
@@ -542,17 +545,63 @@ class DiamonJewelryApp {
                     <td>${o.customerName || '-'}</td>
                     <td>${o.productName  || '-'}</td>
                     <td>${o.optionName   || '-'}</td>
-                    <td style="text-align:center;">${badge(o.stoneRequested)}</td>
-                    <td style="text-align:center;">${badge(o.workshopRequested)}</td>
-                    <td style="text-align:center;">${badge(o.productionComplete)}</td>
-                    <td style="text-align:center;">${badge(o.shippingReady)}</td>
+                    <td style="text-align:center;">${cell(o, 'stoneRequested')}</td>
+                    <td style="text-align:center;">${cell(o, 'workshopRequested')}</td>
+                    <td style="text-align:center;">${cell(o, 'productionComplete')}</td>
+                    <td style="text-align:center;">${cell(o, 'shippingReady')}</td>
+                    <td style="text-align:center;">${cell(o, 'delivered')}</td>
                 </tr>`;
             }).join('');
+
+            if (editable) {
+                const byId = new Map(rows.map(o => [o.id, o]));
+                tbody.querySelectorAll('.dash-status-cb').forEach(cb => {
+                    cb.addEventListener('change', () => this.saveDashboardStatus(cb, byId.get(cb.dataset.id)));
+                });
+            }
 
             if (table) table.style.display = '';
         } catch (err) {
             console.error('[Dashboard] 로드 실패:', err);
             if (loading) loading.textContent = '데이터 로드 실패: ' + err.message;
+        }
+    }
+
+    /** 대시보드 체크박스 저장 (2026-12-05) — 클릭 즉시 Firestore 반영 */
+    async saveDashboardStatus(cb, order) {
+        const DS = window.DashboardStatus;
+        if (!DS || !order) return;
+        const key = cb.dataset.key;
+        const checked = cb.checked;
+        const step = DS.stepOf(key);
+        if (key === 'delivered' && checked) {
+            if (!confirm(`${order.customerName || ''} · ${order.productName || ''}\n배송완료로 표시하면 대시보드 목록에서 빠집니다. 진행할까요?`)) {
+                cb.checked = false;
+                return;
+            }
+        }
+        cb.disabled = true;
+        try {
+            const upd = DS.buildUpdate(order, key, checked);
+            await window.firebaseDb.collection('sales').doc('orders').collection('items').doc(order.id).update(upd);
+            Object.assign(order, upd);
+            window.Utils.showNotification(`${order.customerName || ''} ${step ? step.label : key} ${checked ? '체크' : '해제'} 저장됨`, 'success');
+            if (key === 'delivered' && checked) {
+                await this.loadDashboard();
+                return;
+            }
+            const td = cb.parentElement;
+            if (td) {
+                td.innerHTML = DS.cellHtml(order, key, true);
+                const ncb = td.querySelector('.dash-status-cb');
+                if (ncb) ncb.addEventListener('change', () => this.saveDashboardStatus(ncb, order));
+            }
+        } catch (err) {
+            console.error('[Dashboard] 상태 저장 실패:', err);
+            cb.checked = !checked;
+            window.Utils.showNotification('상태 저장 실패: ' + (err?.message || err), 'error');
+        } finally {
+            cb.disabled = false;
         }
     }
 
