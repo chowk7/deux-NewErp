@@ -157,7 +157,65 @@
         return out;
     }
 
-    const api = { DETAIL_KEYS, LABELS, num, parseStones, stoneSummary, hasDetail, normalize, compute,
+    /**
+     * 제조가격표(prices/productRates/items) 행 → 재고 상세 (2026-12-06 CFO: 다시 불러오기 시 상세까지 채움)
+     *   금중량14K      ← goldWeight14k (14K 행만. 18K 재고는 14K 중량이 아니므로 비움)
+     *   금중량순금해리  ← 제조가격표 금값 계산과 같은 환산:
+     *                    14K: goldWeight14k × 14/24
+     *                    18K: goldWeight14k × 18K 중량보정(settings.weightAdjustment18K) × 18/24
+     *   금시세         ← opts.goldMarketPrice (상세 창과 같은 규칙: 금재고 평단가, VAT포함)
+     *   공임           ← laborCost
+     *   기타비용        ← otherMaterial
+     *   나석 목록       ← stones[{type, qty}] × 나석단가표 costWithoutVat (+ stoneWarranty VS/VVS 보증서 추가금)
+     *                    = 제조원가표 '나석정보 입력'이 제품가격표에서 기본 나석을 불러오는 규칙과 같음
+     *   물림비·도금/각인·나석중량 ← 제조가격표에 없음 (비움)
+     *   배송및패키지(shipping)는 제조원가가 아니라 판매원가 항목이라 넣지 않는다.
+     * @returns {{detail, missing: string[]}}  missing = 채우지 못한 항목 라벨
+     */
+    function fromRate(rate, opts = {}) {
+        const is18 = opts.karat === '18K';
+        const w14 = num(rate.goldWeight14k);
+        const rate18 = num(opts.weight18kRate) || 1;
+        const detail = {};
+        DETAIL_KEYS.forEach(k => { detail[k] = null; });
+        const missing = [];
+        const pw = num(opts.productWeight);
+        detail.productWeight = pw !== null && pw >= 0 ? r2(pw) : null;
+        if (w14 !== null && w14 > 0) {
+            if (!is18) detail.goldWeight14k = r2(w14);
+            detail.goldWeightPure = r2(is18 ? w14 * rate18 * 18 / 24 : w14 * 14 / 24);
+        } else {
+            missing.push(LABELS.goldWeightPure);
+        }
+        const gp = num(opts.goldMarketPrice);
+        if (gp !== null && gp > 0) detail.goldMarketPrice = Math.round(gp); else if (w14 > 0) missing.push(LABELS.goldMarketPrice);
+        const labor = num(rate.laborCost);
+        if (labor !== null && labor > 0) detail.laborCost = labor;
+        const other = num(rate.otherMaterial);
+        if (other !== null && other > 0) detail.otherCost = other;
+
+        const rates = opts.diamondRates || [];
+        const warranty = rate.stoneWarranty || '없음';
+        const stones = [];
+        const unknown = [];
+        (Array.isArray(rate.stones) ? rate.stones : []).forEach(st => {
+            const type = String(st.type || st.stoneType || '').trim();
+            const qty = num(st.qty ?? st.stoneQty) || 0;
+            if (!type || qty <= 0) return;
+            const d = rates.find(x => x.diamondType === type);
+            if (!d) { unknown.push(type); return; }
+            const price = num(d.costWithoutVat) || 0;
+            const fee = warranty === 'VS' ? (num(d.vsWarrantyFee) || 0) : warranty === 'VVS' ? (num(d.vvsWarrantyFee) || 0) : 0;
+            stones.push({ stoneType: type, stoneQty: qty, stoneCert: warranty === 'VS' || warranty === 'VVS' ? warranty : '',
+                stonePrice: price, totalPrice: price * qty, warrantyFee: fee * qty });
+        });
+        detail.stoneArray = stones.length ? JSON.stringify(stones) : '';
+        detail.stoneMemo = unknown.length ? `나석단가표에 없는 나석: ${unknown.join(', ')}` : '';
+        if (unknown.length) missing.push(`나석(${unknown.join(', ')})`);
+        return { detail, missing };
+    }
+
+    const api = { DETAIL_KEYS, fromRate, LABELS, num, parseStones, stoneSummary, hasDetail, normalize, compute,
         detailForSave, fromOrder, adjustToPrice, asOrderLike };
     root.InventoryCostDetail = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
