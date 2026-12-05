@@ -876,7 +876,7 @@ window.InventoryManagementModule = {
         const show = item.status === '재판매' ? '' : 'display:none;';
         return `
             <div id="invResaleBox" style="${show}border:1px solid #ede9fe;background:#faf5ff;border-radius:8px;padding:10px 12px;margin-top:4px;">
-                <div style="font-size:13px;font-weight:600;color:#6d28d9;margin-bottom:6px;">판매된 주문 (선택 시 매출표 제조원가 자동 입력)</div>
+                <div style="font-size:13px;font-weight:600;color:#6d28d9;margin-bottom:6px;">판매된 주문 — 제작완료 전 주문 (선택 시 매출표 제조원가 자동 입력)</div>
                 <div class="form-group" style="margin-bottom:6px;">
                     <select name="resaleOrderId" id="invResaleOrder"><option value="">불러오는 중...</option></select>
                 </div>
@@ -900,11 +900,11 @@ window.InventoryManagementModule = {
                 const snap = await this.db().collection('sales').doc('orders').collection('items').get();
                 const orders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
                 const c = this.costs[item.id] || {};
-                const list = window.InventoryResale.candidates(orders, item, c.sourceOrderId).slice(0, 40);
+                const list = window.InventoryResale.candidates(orders, item, c.sourceOrderId);
                 const fmtD = v => { const ms = window.InventoryResale.toMs(v); if (!ms) return '-'; const d = new Date(ms); return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`; };
                 orderSel.innerHTML = `<option value="">선택 안 함 (상태만 변경)</option>` + list.map(o =>
-                    `<option value="${this.esc(o.id)}">${this.esc(fmtD(o.orderDate))} · ${this.esc(o.customerName || '-')} · ${this.esc((o.optionName || '').slice(0, 40))}${Number(o.manufacturingCost) > 0 ? ' · 원가 있음' : ''}</option>`).join('');
-                if (!list.length) orderSel.innerHTML = `<option value="">같은 제품의 원가 미입력 주문이 없습니다</option>`;
+                    `<option value="${this.esc(o.id)}">${this.esc(fmtD(o.orderDate))} · ${this.esc(o.customerName || '-')} · ${this.esc((o.productName || '').slice(0, 40))}${o.optionName ? ' (' + this.esc(o.optionName.slice(0, 30)) + ')' : ''}${Number(o.manufacturingCost) > 0 ? ' · 원가 있음' : ''}</option>`).join('');
+                if (!list.length) orderSel.innerHTML = `<option value="">제작완료 전 주문이 없습니다</option>`;
             } catch (e) {
                 console.error('[Inventory] 재판매 후보 주문 로드 실패:', e);
                 orderSel.innerHTML = `<option value="">주문을 불러오지 못했습니다 — 주문번호로 입력</option>`;

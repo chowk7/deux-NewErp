@@ -93,7 +93,8 @@
         };
     }
 
-    /** 재판매 후보 주문: 같은 제품명(공백·대소문자 무시, 이벤트 태그 제거), 취소 아님, 입력 완료 아님 */
+    /** 재판매 후보 주문 (2026-12-05 CFO 수정): 제품명과 상관없이 '제작완료 전'(productionComplete 아님) 주문 전체.
+     *  취소 주문·원래(구매취소) 주문은 제외. 최신 주문이 위. */
     function normName(s) {
         return String(s || '').replace(/\[(?:[^\]]*이벤트[^\]]*|online exclusive)\]/gi, '').replace(/\s+/g, '').toLowerCase();
     }
@@ -101,10 +102,8 @@
         return v === true || ['true', 'y', 'yes', '완료'].includes(String(v || '').trim().toLowerCase());
     }
     function candidates(orders, item, excludeOrderId) {
-        const key = normName(item.productName);
         return orders
-            .filter(o => o.canceled !== true && !isDone(o.inputCompleted) && o.id !== excludeOrderId)
-            .filter(o => { const k = normName(o.productName); return k && (k === key || k.includes(key) || key.includes(k)); })
+            .filter(o => o.canceled !== true && !isDone(o.productionComplete) && o.id !== excludeOrderId)
             .sort((a, b) => toMs(b.orderDate) - toMs(a.orderDate));
     }
     function toMs(v) {

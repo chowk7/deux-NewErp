@@ -65,17 +65,15 @@ test('주문 update: 계산 필드·연결 포함, 입력완료는 건드리지 
     near(u.manufacturingCost, 550000, '제조가격');
 });
 
-test('후보 주문: 같은 제품(이벤트 태그 무시), 취소·입력완료·원래주문 제외, 최신순', () => {
+test('후보 주문: 제품 무관, 제작완료·취소·원래주문 제외, 최신순', () => {
     const orders = [
-        { id: 'a', productName: '[12월 홀리데이 이벤트]라운드 이터니티 2mm 링 [풀파베]', orderDate: '2026-12-04' },
-        { id: 'b', productName: '라운드 이터니티 2mm 링 [풀파베]', orderDate: '2026-11-01' },
-        { id: 'c', productName: '라운드 이터니티 2mm 링 [풀파베]', canceled: true },
-        { id: 'd', productName: '라운드 이터니티 2mm 링 [풀파베]', inputCompleted: true },
-        { id: 'e', productName: '오벌 이터니티 링' },
-        { id: 'f', productName: '라운드 이터니티 2mm 링 [풀파베]', orderDate: '2026-12-01' },
+        { id: 'a', productName: '오벌 이터니티 링', orderDate: '2026-12-04' },
+        { id: 'b', productName: '라운드 이터니티 2mm 링 [풀파베]', orderDate: '2026-11-01', inputCompleted: true },
+        { id: 'c', productName: 'x', canceled: true },
+        { id: 'd', productName: 'y', productionComplete: true },
+        { id: 'f', productName: 'z', orderDate: '2026-12-01' },
     ];
-    const l = R.candidates(orders, { productName: '라운드 이터니티 2mm 링 [풀파베]' }, 'f').map(o => o.id);
-    assert.deepStrictEqual(l, ['a', 'b']);
+    assert.deepStrictEqual(R.candidates(orders, { productName: '아무거나' }, 'f').map(o => o.id), ['a', 'b']);
 });
 
 test('대시보드 체크: 날짜 비어 있으면 오늘, 있으면 유지', () => {
