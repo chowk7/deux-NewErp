@@ -183,6 +183,20 @@ test('getAvgPriceAt: 주문일 시점 평단가, 첫 매입 이전은 첫 매입
     assert.ok(Object.values(o1).every(o => !('goldMarketPrice' in o)));
 });
 
+test('사용 규칙: 제작 후 취소 포함 · 제작 전 취소 제외 · 재판매 주문 제외 (2026-12-05)', () => {
+    const os = [
+        { id: 'a', orderDate: kst('2025-08-01'), goldWeightPure: 1, canceled: true, cancelType: '제작 후 취소·반품' },
+        { id: 'b', orderDate: kst('2025-08-02'), goldWeightPure: 2, canceled: true, cancelType: '제작 전 취소' },
+        { id: 'c', orderDate: kst('2025-08-03'), goldWeightPure: 1, resoldInventoryId: 'inv1' },
+        { id: 'd', orderDate: kst('2025-08-04'), goldWeightPure: 3 },
+    ];
+    const info = GoldLedger.buildUsages(os, '2025-07-01');
+    assert.deepStrictEqual(info.usages.map(u => u.orderId), ['a', 'd']);
+    assert.strictEqual(info.madeCanceledCount, 1);
+    assert.strictEqual(info.canceledCount, 1);
+    assert.strictEqual(info.resold.count, 1);
+});
+
 (async () => {
     for (const [name, fn] of tests) {
         try { await fn(); passed += 1; console.log(`  ✓ ${name}`); }

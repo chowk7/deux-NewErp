@@ -3,7 +3,8 @@
  *
  * - 매입: inventory/gold/items (purchaseDate, weightG, totalAmount, avgPriceOverride?, stockOverride?)
  *   totalAmount 는 실제 결제금액(VAT 포함). 평단가도 VAT 포함 → 제조원가표 금시세(VAT포함) 기본값 (2026-12-05 CFO)
- * - 사용: sales/orders/items 의 순금 중량 goldWeightPure (canceled=true 제외). 주문 데이터에는 쓰지 않는다.
+ * - 사용: sales/orders/items 의 순금 중량 goldWeightPure. 주문 데이터에는 쓰지 않는다.
+ *   제외: 제작 전 취소 주문, 재고 판매(재판매) 주문. 포함: 제작 후 취소·반품 주문 (2026-12-05 CFO)
  * - 매입과 사용을 날짜순(KST)으로 합쳐 이동평균법으로 계산한다.
  *     매입 → 평단가 = (직전평단가 × max(직전재고,0) + 매입단가 × 매입중량) / (max(직전재고,0) + 매입중량)
  *     사용 → 평단가 그대로, 재고만 감소
@@ -43,7 +44,11 @@
 
         /**
          * 주문 → 사용 이벤트
-         * @returns {{usages, outliers, excludedBeforeStart, canceledCount}}
+         * 규칙 (2026-12-05 CFO 승인): 금은 처음 만들 때 한 번만 차감한다.
+         *   - 구매취소 중 '제작 후 취소·반품'은 실제로 금을 썼으므로 원래 주문일에 사용으로 넣는다 (madeCanceledCount)
+         *   - '제작 전 취소' 등 그 밖의 취소는 제외 (canceledCount)
+         *   - 재고 판매(재판매) 주문(resoldInventoryId)은 새로 금을 쓰지 않으므로 제외 (resold)
+         * @returns {{usages, outliers, excludedBeforeStart, canceledCount, madeCanceledCount, resold}}
          */
         buildUsages(orders, firstPurchaseDate, opts = {}) {
             const maxG = opts.maxPerOrderG || MAX_USAGE_PER_ORDER_G;
@@ -51,11 +56,17 @@
             const outliers = [];
             const excludedBeforeStart = { count: 0, weightG: 0 };
             let canceledCount = 0;
+            let madeCanceledCount = 0;
+            const resold = { count: 0, weightG: 0 };
 
             (orders || []).forEach(o => {
                 const w = num(o.goldWeightPure);
                 if (!(w > 0)) return;
-                if (o.canceled === true) { canceledCount += 1; return; }
+                if (o.resoldInventoryId) { resold.count += 1; resold.weightG += w; return; }
+                if (o.canceled === true) {
+                    if (o.cancelType !== '제작 후 취소·반품') { canceledCount += 1; return; }
+                    madeCanceledCount += 1;
+                }
                 const date = kstDateStr(o.orderDate);
                 if (!date) return;
                 if (firstPurchaseDate && date < firstPurchaseDate) {
@@ -74,7 +85,7 @@
             });
             usages.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.ts - b.ts));
             outliers.sort((a, b) => (a.date < b.date ? -1 : 1));
-            return { usages, outliers, excludedBeforeStart, canceledCount };
+            return { usages, outliers, excludedBeforeStart, canceledCount, madeCanceledCount, resold };
         },
 
         /**
@@ -273,7 +284,7 @@
                 window.Utils.showNotification(`금재고 로드 실패: ${error.message}`, 'error');
                 this.purchases = []; this.orders = []; this.items = [];
                 this.ledger = GoldLedger.compute([], []);
-                this.usageInfo = { usages: [], outliers: [], excludedBeforeStart: { count: 0, weightG: 0 }, canceledCount: 0 };
+                this.usageInfo = { usages: [], outliers: [], excludedBeforeStart: { count: 0, weightG: 0 }, canceledCount: 0, madeCanceledCount: 0, resold: { count: 0, weightG: 0 } };
             }
             this.renderTable();
         },
@@ -330,7 +341,8 @@
                 </div>` : '';
 
             const notes = [
-                `사용량 = 매출표 주문의 순금 중량(금중량순금해리) 합계. 구매취소 주문 제외${U.canceledCount ? ` (${U.canceledCount}건)` : ''}. 주문일 기준.`,
+                `사용량 = 매출표 주문의 순금 중량(금중량순금해리) 합계, 주문일 기준. 금은 처음 만들 때 한 번만 차감합니다.`,
+                `· 제작 후 취소·반품 주문은 이미 금을 썼으므로 포함${U.madeCanceledCount ? ` (${U.madeCanceledCount}건)` : ''} · 제작 전 취소 주문 제외${U.canceledCount ? ` (${U.canceledCount}건)` : ''} · 재고 판매(재판매) 주문 제외${U.resold && U.resold.count ? ` (${U.resold.count}건, ${fmtG(U.resold.weightG)}g)` : ''}`,
                 L.firstPurchaseDate
                     ? `첫 매입일(${L.firstPurchaseDate}) 이전 주문의 사용은 제외했습니다${U.excludedBeforeStart.count ? ` (${U.excludedBeforeStart.count}건, ${fmtG(U.excludedBeforeStart.weightG)}g)` : ''} — 공방이 금을 대던 시기로 추정.`
                     : '',
