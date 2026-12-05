@@ -22,6 +22,14 @@ const near = (a, b, msg) => assert.ok(Math.abs(a - b) <= 1, `${msg}: ${a} vs ${b
 const source = calc({ salesAmount: 3000000, commissionRate: 10, goldWeightPure: 2, goldMarketPrice: 200000,
     settingCost: 50000, laborCost: 80000, platingCost: 10000, stoneCostManual: 0, stoneArray: JSON.stringify([{ totalPrice: 300000 }]), otherCost: 5000 });
 
+test('제조가격 계산식: 금값(VAT포함) + 나머지×1.1 (2026-12-05)', () => {
+    const r = calc({ goldWeightPure: 1, goldMarketPrice: 220000, laborCost: 100000, salesAmount: 1000000, commissionRate: 10 });
+    near(r.manufacturingCost, 220000 + 110000, '제조가격');
+    near(r.salesProfit, 900000 - 330000, '매출이익');
+    const r2 = calc({ goldValue: 300000, settingCost: 10000 });
+    near(r2.manufacturingCost, 311000, '금값 수동입력');
+});
+
 test('원래 주문 복사: 제조가격 동일, 나석은 수동값으로', () => {
     const target = { salesAmount: 2800000, commissionRate: 10, stoneArray: '[]' };
     const b = R.buildCostFields(target, source, null, calc);

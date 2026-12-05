@@ -17,9 +17,9 @@ window.ManufacturingCostsModule = {
         { key: 'stoneWeight',     label: '나석중량(참고ct)',type: 'number' },
         { key: 'goldWeight14k',   label: '금중량14K(g)',    type: 'number' },
         { key: 'goldWeightPure',  label: '금중량순금해리(g)',type: 'number' },
-        { key: 'goldMarketPrice', label: '금시세(순금1g, VAT별도)',  type: 'number' },
-        { key: 'goldValue_auto',  label: '금값(자동, VAT별도)',      type: 'number', calc: true },
-        { key: 'goldValue',       label: '금값(입력, VAT별도)',      type: 'number' },
+        { key: 'goldMarketPrice', label: '금시세(순금1g, VAT포함)',  type: 'number' },
+        { key: 'goldValue_auto',  label: '금값(자동, VAT포함)',      type: 'number', calc: true },
+        { key: 'goldValue',       label: '금값(입력, VAT포함)',      type: 'number' },
         { key: 'settingCost',     label: '물림비(VAT별도)',         type: 'number' },
         { key: 'laborCost',       label: '공임(VAT별도)',           type: 'number' },
         { key: 'platingCost',     label: '도금/각인(VAT별도)',      type: 'number' },
@@ -564,9 +564,13 @@ window.ManufacturingCostsModule = {
                             cost.salesProfit = 0;
                             cost.salesProfitRate = 0;
                         } else {
+                            // 입력 완료 체크는 원가를 다시 계산하지 않는다 (2026-12-05 CFO "다시 계산하지마"):
+                            // 저장된 제조가격이 있으면 그 값 기준으로 매출이익만 구한다.
                             const calc = this.calculate(cost);
-                            cost.salesProfit = calc.salesProfit;
-                            cost.salesProfitRate = calc.salesProfitRate;
+                            const stored = parseFloat(cost.manufacturingCost);
+                            const sales = parseFloat(cost.salesAmount) || 0;
+                            cost.salesProfit = stored > 0 ? calc.salesProfit + calc.manufacturingCost - stored : calc.salesProfit;
+                            cost.salesProfitRate = sales > 0 ? (cost.salesProfit / sales) * 100 : 0;
                         }
                         updateData.salesProfit = cost.salesProfit;
                         updateData.salesProfitRate = cost.salesProfitRate;
@@ -819,14 +823,12 @@ window.ManufacturingCostsModule = {
         // 수동입력이 있으면 수동, 없으면 참고값 사용
         const stoneUsed = n('stoneCostManual') > 0 ? n('stoneCostManual') : stoneCostRef;
 
-        // 제조가격 = (금값 + 물림비 + 공임 + 나석가격 + 기타비용, VAT미포함 입력) × 1.1
-        // 입력 항목은 전부 부가세 포함 전 금액으로 입력하고, 여기서 VAT를 얹어
-        // 제조가격을 VAT포함 기준으로 만든다. productRates.js의 salesCost(자재원가
-        // ×1.1 + 배송비)와 같은 원리이며, 이 표에는 배송비처럼 이미 VAT가 포함된
-        // 항목이 없어 전체 합산액에 그대로 1.1을 곱한다.
-        const manufacturingCostExVat = appliedGoldValue + n('settingCost') + n('laborCost') +
-            n('platingCost') + stoneUsed + n('otherCost');
-        const manufacturingCost = manufacturingCostExVat * 1.1;
+        // 제조가격(VAT포함) = 금값(VAT포함) + (물림비 + 공임 + 도금 + 나석가격 + 기타비용, VAT별도 입력) × 1.1
+        // 2026-12-05 CFO: 금은 VAT 포함 가격으로 입력한다(금재고 구매금액·평단가 = 실제 결제금액, VAT포함).
+        //   → 금값에는 부가세를 다시 붙이지 않는다. 나머지 항목은 VAT별도로 입력하고 여기서 ×1.1.
+        //   이미 저장된 주문은 다시 계산하지 않는다(CFO 10447). 새로 입력·수정하는 주문부터 적용.
+        const otherCostExVat = n('settingCost') + n('laborCost') + n('platingCost') + stoneUsed + n('otherCost');
+        const manufacturingCost = appliedGoldValue + otherCostExVat * 1.1;
 
         // 3️⃣ 매출이익 = 매출 × (1 - 수수료율(%)/100) - 제조가격(VAT포함)
         // 백화점 나석 결제 분리 수수료(deptStoneApplied) 주문은 나석결제액 × 나석수수료율 + 나머지 × 수수료율
@@ -905,12 +907,16 @@ window.ManufacturingCostsModule = {
                     </div>`;
             }
 
+            // 금시세 안내 (2026-12-05 CFO: 금은 VAT 포함 가격으로 입력)
+            const hint = f.key === 'goldMarketPrice'
+                ? '<p style="font-size:12px;color:#6b7280;margin:4px 0 0;">금시세는 VAT 포함 가격으로 입력합니다(기본값: 주문일 시점 금재고 평단가). 금값에는 부가세를 다시 붙이지 않습니다. 물림비·공임·도금·나석·기타는 VAT 별도 금액으로 입력합니다.</p>'
+                : '';
             return `
                 <div class="form-group">
                     <label>${f.label}${f.calc ? ' <span style="color:#9ca3af;font-size:0.75rem">(자동)</span>' : ''}${isRequired ? ' <span style="color:red">*</span>' : ''}</label>
                     <input type="${f.type}" name="${f.key}" value="${f.calc && val !== '' ? Math.round(val) : val}" step="0.01"
                         ${isReadOnly ? 'readonly style="background:#f3f4f6;"' : ''}
-                        ${isRequired ? 'required' : ''}>
+                        ${isRequired ? 'required' : ''}>${hint}
                 </div>`;
         };
 

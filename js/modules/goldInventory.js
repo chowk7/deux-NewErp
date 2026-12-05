@@ -2,6 +2,7 @@
  * 금재고 모듈 (매입·사용 장부, 이동평균법)
  *
  * - 매입: inventory/gold/items (purchaseDate, weightG, totalAmount, avgPriceOverride?, stockOverride?)
+ *   totalAmount 는 실제 결제금액(VAT 포함). 평단가도 VAT 포함 → 제조원가표 금시세(VAT포함) 기본값 (2026-12-05 CFO)
  * - 사용: sales/orders/items 의 순금 중량 goldWeightPure (canceled=true 제외). 주문 데이터에는 쓰지 않는다.
  * - 매입과 사용을 날짜순(KST)으로 합쳐 이동평균법으로 계산한다.
  *     매입 → 평단가 = (직전평단가 × max(직전재고,0) + 매입단가 × 매입중량) / (max(직전재고,0) + 매입중량)
@@ -218,7 +219,7 @@
         FIELDS: [
             { key: 'purchaseDate', label: '구매일',     type: 'text'   },
             { key: 'weightG',      label: '구매중량(g)', type: 'number' },
-            { key: 'totalAmount',  label: '구매금액',   type: 'number' },
+            { key: 'totalAmount',  label: '구매금액(VAT포함)',   type: 'number' },
         ],
 
         async init() {
@@ -355,7 +356,7 @@
                     <summary style="cursor:pointer;font-weight:600;font-size:14px;">월별 매입·사용·잔량</summary>
                     <div style="overflow-x:auto;">
                     <table class="data-table" style="margin-top:6px;font-size:13px;">
-                        <thead><tr><th>월</th><th>매입(g)</th><th>매입금액</th><th>사용(g)</th><th>사용 건수</th><th>사용 원가(평단가)</th><th>월말 재고(g)</th><th>월말 평단가</th></tr></thead>
+                        <thead><tr><th>월</th><th>매입(g)</th><th>매입금액(VAT포함)</th><th>사용(g)</th><th>사용 건수</th><th>사용 원가(평단가)</th><th>월말 재고(g)</th><th>월말 평단가</th></tr></thead>
                         <tbody>
                         ${months.slice().reverse().map(r => `
                             <tr>
@@ -531,8 +532,9 @@
                     <input type="number" id="gi_weightDon" value="${donVal}" step="0.0001" min="0" style="${inputStyle}" placeholder="돈 단위">
                 </div>
                 <div class="form-group" style="grid-column:1/-1;">
-                    <label>구매금액(총) (원)</label>
+                    <label>구매금액(총, VAT 포함) (원)</label>
                     <input type="number" name="totalAmount" id="gi_totalAmount" value="${v('totalAmount')}" step="1" min="0" style="${inputStyle}">
+                    <p style="font-size:12px;color:#6b7280;margin:4px 0 0;">금 구매금액은 세금계산서·영수증의 실제 결제금액(부가세 포함)으로 입력합니다. 구매단가·평단가도 VAT 포함 기준이며, 제조원가표 금시세 기본값으로 그대로 쓰입니다(금값에는 부가세를 다시 붙이지 않음).</p>
                 </div>
                 <div class="form-group">
                     <label>구매단가(g) <span style="color:#9ca3af;font-size:0.75rem">(자동)</span></label>
