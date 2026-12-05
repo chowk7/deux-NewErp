@@ -20,6 +20,9 @@
  *     → 제조가격을 고치거나 다시 불러와도 sourceOrderId·sourceOrderNumber 연결은 유지한다 (linkFieldsFor).
  *     재판매(2026-12-05): 상태 변경에서 '재판매' + 판매 주문 선택 시 그 주문 제조원가를 자동 입력하고
  *     resoldOrderId·resoldOrderNumber·resoldAt 를 남긴다 (inventoryResale.js).
+ *     원가 상세(2026-12-06): 'detail' 객체에 제조원가표 항목(금중량·금시세·금값·물림비·공임·도금·나석·기타)을 저장하고
+ *     manufacturingPrice 에 계산된 제조가격을 넣는다 (source='detail', inventoryCostDetail.js).
+ *     빠른 수정(✎)·수정 폼에서 숫자만 바꾸면 차액(÷1.1)을 상세의 기타비용에 더해 상세값과 맞춘다.
  * 보관 데이터:
  *   - inventory/items/records : 구 ERP 재고. 읽기 전용(참고 비교·보관 보기)으로만 사용한다.
  */
@@ -353,6 +356,8 @@ window.InventoryManagementModule = {
                 <td style="text-align:right;white-space:nowrap;">
                     ${cost !== null ? this.won(cost) : '<span style="color:#b45309;">미입력</span>'}
                     ${manage ? `<button type="button" class="btn btn-sm btn-outline inv-cost-btn" data-id="${this.esc(item.id)}" title="제조가격 입력" style="margin-left:4px;padding:1px 6px;">✎</button>` : ''}
+                    ${manage ? `<button type="button" class="btn btn-sm btn-outline inv-detail-btn" data-id="${this.esc(item.id)}" title="원가 상세 입력 (금중량·나석 등)" style="margin-left:2px;padding:1px 6px;${this.hasDetail(item.id) ? 'background:#ede9fe;color:#6d28d9;border-color:#c4b5fd;' : ''}">상세</button>`
+                        : (this.hasDetail(item.id) ? '<span title="원가 상세 입력됨" style="margin-left:4px;font-size:11px;color:#6d28d9;">상세</span>' : '')}
                 </td>
                 <td style="text-align:right;font-size:12px;color:#9ca3af;white-space:nowrap;">${legacy.length ? legacy.map(v => this.won(v)).join(' / ') : '-'}</td>
                 <td style="text-align:center;">
@@ -440,6 +445,7 @@ window.InventoryManagementModule = {
         content.querySelectorAll('.inv-log-btn').forEach(b => b.addEventListener('click', () => this.showLogsModal(b.dataset.id)));
         content.querySelectorAll('.inv-edit-btn').forEach(b => b.addEventListener('click', () => this.showEditModal(b.dataset.id)));
         content.querySelectorAll('.inv-cost-btn').forEach(b => b.addEventListener('click', () => this.showCostModal(b.dataset.id)));
+        content.querySelectorAll('.inv-detail-btn').forEach(b => b.addEventListener('click', () => this.showCostDetailModal(b.dataset.id)));
         content.querySelectorAll('.inv-delete-btn').forEach(b => b.addEventListener('click', () => this.showDeleteModal(b.dataset.id)));
         content.querySelectorAll('.inv-restore-btn').forEach(b => b.addEventListener('click', () => this.showRestoreModal(b.dataset.id)));
         content.querySelectorAll('.inv-hidden-date-btn').forEach(b => b.addEventListener('click', () => this.showHiddenDateModal(b.dataset.id)));
@@ -501,7 +507,8 @@ window.InventoryManagementModule = {
             <div class="form-group"><label>기타</label>
                 <input type="text" name="notes" id="invForm_notes" value="${this.esc(item.notes || '')}" placeholder="비고"></div>
             <div class="form-group"><label>제조가격 (원, ERP 전용) <span style="font-size:11px;color:#6b7280;">비우면 미입력</span></label>
-                <input type="number" name="manufacturingPrice" id="invForm_manufacturingPrice" min="0" step="1" value="${cost !== null ? cost : ''}"></div>
+                <input type="number" name="manufacturingPrice" id="invForm_manufacturingPrice" min="0" step="1" value="${cost !== null ? cost : ''}">
+                ${item.id && this.hasDetail(item.id) ? `<p style="font-size:12px;color:#6d28d9;margin:4px 0 0;">${this.detailAdjustNote()}</p>` : ''}</div>
             ${isNew ? `<div class="form-group"><label>추가 개수 <span style="font-size:11px;color:#6b7280;">(같은 제품 여러 개 동시 등록)</span></label>
                 <input type="number" name="count" id="invForm_count" value="1" min="1" max="99"></div>` : ''}`;
     },
@@ -530,6 +537,7 @@ window.InventoryManagementModule = {
         if (src === 'priceTable' || src === '제조가격표') return '제조가격표';
         if (src === 'manual' || src === '수동') return '수동';
         if (src === 'order_cancel') return '구매취소 재입고';
+        if (src === 'detail') return '원가 상세';
         return src || '';
     },
     isManualSource(src) { return src === 'manual' || src === '수동'; },
@@ -549,86 +557,97 @@ window.InventoryManagementModule = {
         return { price, karat: is18 ? '18K' : '14K', rateProductName: r.productName };
     },
 
+    // 다시 불러오기 대상 (2026-12-06 CFO): 제조가격이 '미입력'인 재고 중 제조가격표와 매칭되는 것만.
+    // 이미 제조가격이 있는 재고(직접 입력·원가 상세·구매취소 재입고·제조가격표 값)는 목록에서 빼고 건수만 안내한다.
+    hasPrice(itemId) {
+        const c = this.costs[itemId];
+        if (!c || c.manufacturingPrice === undefined || c.manufacturingPrice === null || c.manufacturingPrice === '') return false;
+        return Number.isFinite(Number(c.manufacturingPrice));
+    },
+
     buildReloadPlan() {
-        const plan = { auto: [], manual: [], unmatched: 0, same: 0 };
+        const plan = { rows: [], priced: 0, unmatched: 0 };
         this.allItems.forEach(item => {
+            if (this.hasPrice(item.id)) { plan.priced++; return; }
             const m = this.matchRate(item);
             if (!m) { plan.unmatched++; return; }
-            const c = this.costs[item.id];
-            const cur = c ? Number(c.manufacturingPrice) : null;
-            if (cur === m.price) { plan.same++; return; }
-            const row = { item, cur, ...m };
-            // 직접 입력값·구매취소 재입고(주문 제조가격 복사값)는 기본으로 덮어쓰지 않는다
-            if (c && (this.isManualSource(c.source) || c.source === 'order_cancel')) plan.manual.push(row); else plan.auto.push(row);
+            plan.rows.push({ item, cur: null, ...m });
         });
         return plan;
+    },
+
+    // 선택한 행만 저장 (기존 저장 형식·연결 필드 보존 그대로)
+    async applyReloadRows(rows) {
+        const db = this.db();
+        const by = this.myName();
+        for (let i = 0; i < rows.length; i += 400) {
+            const batch = db.batch();
+            rows.slice(i, i + 400).forEach(r => {
+                batch.set(db.collection(this.COL_COSTS).doc(r.item.id), {
+                    itemId: r.item.id, manufacturingPrice: r.price, source: 'priceTable',
+                    rateProductName: r.rateProductName, karat: r.karat,
+                    updatedAt: new Date(), updatedBy: by,
+                    ...this.linkFieldsFor(r.item.id),
+                });
+            });
+            await batch.commit();
+        }
     },
 
     showReloadModal() {
         if (!this.isAdminRole()) { window.Utils.showNotification('관리자만 사용할 수 있습니다.', 'error'); return; }
         const plan = this.buildReloadPlan();
-        const rowHtml = (r, manual) => `
-            <tr class="${manual ? 'inv-reload-manual' : ''}" ${manual ? 'style="background:#fffbeb;"' : ''}>
-                <td>${this.esc(r.item.productName)}</td>
-                <td style="font-size:12px;">${this.esc(r.item.color || '(빈칸)')}</td>
-                <td style="font-size:12px;">${this.esc(r.item.size || '-')}</td>
-                <td style="font-size:12px;">${this.esc(r.item.status || '')}</td>
-                <td style="text-align:right;">${r.cur === null ? '<span style="color:#b45309;">미입력</span>' : this.won(r.cur)}</td>
-                <td style="text-align:center;">→</td>
-                <td style="text-align:right;font-weight:600;">${this.won(r.price)}</td>
-                <td style="font-size:12px;">${r.karat}${manual ? ' · 수동값' : ''}</td>
+        const td = 'padding:6px 8px;';
+        const rowHtml = (r, i) => `
+            <tr>
+                <td style="${td}text-align:center;"><input type="checkbox" class="inv-reload-cb" data-idx="${i}"></td>
+                <td style="${td}word-break:keep-all;">${this.esc(r.item.productName)}</td>
+                <td style="${td}font-size:12px;white-space:nowrap;">${this.esc(r.item.color || '(빈칸)')}</td>
+                <td style="${td}font-size:12px;">${this.esc(r.item.size || '-')}</td>
+                <td style="${td}font-size:12px;white-space:nowrap;">${this.esc(r.item.status || '')}</td>
+                <td style="${td}text-align:right;font-weight:600;white-space:nowrap;">${this.won(r.price)}</td>
+                <td style="${td}font-size:12px;">${r.karat}</td>
             </tr>`;
         const body = `
             <div id="invReloadSummary" style="font-size:0.9rem;margin-bottom:10px;line-height:1.7;">
-                바뀔 건수 <b id="invReloadCount">${plan.auto.length}</b>건
-                <span style="color:#6b7280;font-size:0.8rem;">(값 같음 ${plan.same}건 · 제조가격표 매칭 안 됨 ${plan.unmatched}건은 기존 값 유지)</span>
+                제조가격 <b>미입력</b> 재고 중 제조가격표와 매칭된 <b id="invReloadTotal">${plan.rows.length}</b>건 · 선택 <b id="invReloadCount">0</b>건
+                <div style="color:#6b7280;font-size:0.8rem;">체크한 제품만 저장합니다. (이미 제조가격이 있는 재고 ${plan.priced}건 · 제조가격표 매칭 안 됨 ${plan.unmatched}건은 목록에서 제외, 기존 값 유지)</div>
             </div>
-            <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:0.875rem;${plan.manual.length ? '' : 'color:#9ca3af;'}">
-                <input type="checkbox" name="overwriteManual" id="invReloadOverwriteManual" ${plan.manual.length ? '' : 'disabled'}>
-                직접 입력한 값·구매취소 재입고 값도 덮어쓰기 (${plan.manual.length}건, 기본: 덮어쓰지 않음)
-            </label>
-            <div style="max-height:50vh;overflow:auto;">
-                <table class="data-table" id="invReloadTable">
-                    <thead><tr><th>제품명</th><th>색상</th><th>사이즈</th><th>상태</th><th style="text-align:right;">현재값</th><th></th><th style="text-align:right;">새값</th><th>기준</th></tr></thead>
+            <div style="max-height:55vh;overflow:auto;">
+                <table class="data-table" id="invReloadTable" style="width:100%;table-layout:auto;min-width:0;">
+                    <thead><tr>
+                        <th style="${td}width:36px;text-align:center;"><input type="checkbox" id="invReloadAll" title="전체 선택/해제" ${plan.rows.length ? '' : 'disabled'}></th>
+                        <th style="${td}">제품명</th><th style="${td}">색상</th><th style="${td}">사이즈</th><th style="${td}">상태</th>
+                        <th style="${td}text-align:right;">새값</th><th style="${td}">기준</th>
+                    </tr></thead>
                     <tbody>
-                        ${plan.auto.map(r => rowHtml(r, false)).join('')}
-                        ${plan.manual.map(r => rowHtml(r, true)).join('')}
-                        ${plan.auto.length + plan.manual.length === 0 ? '<tr><td colspan="8" style="text-align:center;color:#9ca3af;padding:16px;">바뀔 항목이 없습니다.</td></tr>' : ''}
+                        ${plan.rows.map(rowHtml).join('')}
+                        ${plan.rows.length === 0 ? '<tr><td colspan="7" style="text-align:center;color:#9ca3af;padding:16px;">불러올 미입력 재고가 없습니다.</td></tr>' : ''}
                     </tbody>
                 </table>
             </div>`;
         const w = window.Utils.openModal('제조가격표에서 다시 불러오기 (미리보기)', body, async (data, wrapper) => {
-            const overwrite = data.overwriteManual === 'on';
-            const targets = overwrite ? [...plan.auto, ...plan.manual] : plan.auto;
-            if (targets.length === 0) this.fail('바뀔 항목이 없습니다.');
-            const db = this.db();
-            const by = this.myName();
-            for (let i = 0; i < targets.length; i += 400) {
-                const batch = db.batch();
-                targets.slice(i, i + 400).forEach(r => {
-                    batch.set(db.collection(this.COL_COSTS).doc(r.item.id), {
-                        itemId: r.item.id, manufacturingPrice: r.price, source: 'priceTable',
-                        rateProductName: r.rateProductName, karat: r.karat,
-                        updatedAt: new Date(), updatedBy: by,
-                        ...this.linkFieldsFor(r.item.id),
-                    });
-                });
-                await batch.commit();
-            }
+            const targets = [...wrapper.querySelectorAll('.inv-reload-cb:checked')].map(cb => plan.rows[Number(cb.dataset.idx)]).filter(Boolean);
+            if (targets.length === 0) this.fail('적용할 제품을 체크해주세요.');
+            await this.applyReloadRows(targets);
             wrapper.remove();
-            window.Utils.showNotification(`제조가격 ${targets.length}건을 제조가격표 값으로 바꿨습니다.`, 'success');
+            window.Utils.showNotification(`제조가격 ${targets.length}건을 제조가격표 값으로 입력했습니다.`, 'success');
             await this.load();
         }, '확인 후 저장');
-        const cb = w.querySelector('#invReloadOverwriteManual');
-        const manualRows = w.querySelectorAll('.inv-reload-manual');
+        const content = w.querySelector('.modal-content');
+        if (content) content.style.maxWidth = 'min(760px, 96vw)';
+        const all = w.querySelector('#invReloadAll');
+        const cbs = [...w.querySelectorAll('.inv-reload-cb')];
         const sync = () => {
-            const on = cb?.checked;
-            manualRows.forEach(tr => { tr.style.opacity = on ? '1' : '0.4'; });
+            const n = cbs.filter(cb => cb.checked).length;
             const cnt = w.querySelector('#invReloadCount');
-            if (cnt) cnt.textContent = plan.auto.length + (on ? plan.manual.length : 0);
+            if (cnt) cnt.textContent = n;
+            if (all) { all.checked = n > 0 && n === cbs.length; all.indeterminate = n > 0 && n < cbs.length; }
         };
-        cb?.addEventListener('change', sync);
+        cbs.forEach(cb => cb.addEventListener('change', sync));
+        all?.addEventListener('change', () => { cbs.forEach(cb => { cb.checked = all.checked; }); sync(); });
         sync();
+        return w;
     },
 
     costDoc(itemId, price, source) {
@@ -729,6 +748,7 @@ window.InventoryManagementModule = {
             // 제품중량: 입력하면 저장, 비우면 원래 값이 있을 때만 필드 삭제 (없던 문서는 건드리지 않음)
             const hadWeight = item.productWeight !== undefined && item.productWeight !== null && item.productWeight !== '';
             const weightPatch = weight !== null ? { productWeight: weight } : (hadWeight ? { productWeight: this.fieldDelete() } : {});
+            this.checkDetailPrice(itemId, price);   // 원가 상세와 맞출 수 없으면 저장 전에 멈춤
             const newStatus = data.status || '입고중';
             const fromStatus = item.status || '입고중';
             const now = new Date();
@@ -770,8 +790,10 @@ window.InventoryManagementModule = {
         if (price === null) {
             // 구매취소 재입고 문서는 연결(sourceOrderId)을 남기고 제조가격만 비운다
             if (prev && prev.sourceOrderId) {
-                if (prev.manufacturingPrice !== undefined) {
-                    await ref.update({ manufacturingPrice: this.fieldDelete(), updatedAt: new Date(), updatedBy: this.myName() });
+                if (prev.manufacturingPrice !== undefined || prev.detail) {
+                    // 원가 상세도 함께 비운다 (목록은 미입력인데 상세만 남지 않게)
+                    await ref.update({ manufacturingPrice: this.fieldDelete(), ...(prev.detail ? { detail: this.fieldDelete() } : {}),
+                        updatedAt: new Date(), updatedBy: this.myName() });
                 }
             } else if (prev) {
                 await ref.delete();
@@ -779,7 +801,204 @@ window.InventoryManagementModule = {
             return;
         }
         if (prev && Number(prev.manufacturingPrice) === price) return;
+        // 원가 상세가 있는 재고: 숫자만 바꾸면 차액(VAT 제외 = 차액 ÷ 1.1)을 상세의 기타비용에 더해 상세값과 맞춘다
+        if (this.hasDetail(itemId)) {
+            const adj = this.checkDetailPrice(itemId, price);
+            await ref.set(this.detailDoc(itemId, adj.detail));
+            return { adjusted: adj.adjusted };
+        }
         await ref.set(this.costDoc(itemId, price, 'manual'));
+    },
+
+    // ===== 원가 상세 (2026-12-06 CFO: 제조원가표처럼 금중량·나석 등 항목별 입력) =====
+
+    // 원가 상세가 있는 재고의 제조가격을 숫자로 바꿀 때: 기타비용 조정 결과 (음수가 되면 오류)
+    checkDetailPrice(itemId, price) {
+        const prev = this.costs[itemId];
+        if (price === null || !this.hasDetail(itemId) || Number(prev.manufacturingPrice) === price) return null;
+        const calc = this.calcFn();
+        if (!calc) this.fail('제조원가 모듈을 불러오지 못했습니다. 새로고침 후 다시 시도해주세요.');
+        const adj = window.InventoryCostDetail.adjustToPrice(prev.detail, price, calc);
+        if (!adj.ok) {
+            this.fail(`제조가격을 ${this.won(price)}원으로 낮추면 원가 상세의 기타비용이 0보다 작아집니다 (${this.won(adj.otherCost)}원). ` +
+                `[상세]에서 항목을 직접 고쳐주세요.`);
+        }
+        return adj;
+    },
+
+    hasDetail(itemId) {
+        return !!window.InventoryCostDetail?.hasDetail(this.costs[itemId]);
+    },
+
+    calcFn() {
+        const M = window.ManufacturingCostsModule;
+        return M && typeof M.calculate === 'function' ? d => M.calculate(d) : null;
+    },
+
+    detailAdjustNote() {
+        return '원가 상세가 입력된 재고입니다. 여기서 숫자만 바꾸면 차액(VAT 제외 = 차액 ÷ 1.1)을 상세의 기타비용에 더해 맞춥니다. 항목별로 고치려면 [상세]를 쓰세요.';
+    },
+
+    // inventory_costs 에 쓸 상세 문서 (연결 필드 보존)
+    detailDoc(itemId, detail) {
+        const saved = window.InventoryCostDetail.detailForSave(detail, this.calcFn());
+        return {
+            itemId, manufacturingPrice: saved.manufacturingPrice, source: 'detail', detail: saved.detail,
+            updatedAt: new Date(), updatedBy: this.myName(), ...this.linkFieldsFor(itemId),
+        };
+    },
+
+    // 금시세 기본값: 금재고 평단가 (재고 등록일 시점, 없으면 최신)
+    async defaultGoldPrice(item) {
+        const G = window.GoldInventoryModule;
+        try {
+            if (G?.getAvgPriceAt) {
+                const v = await G.getAvgPriceAt(item.createdAt || null);
+                if (v) return Math.round(v);
+            }
+            if (G?.getLatestAvgPrice) {
+                const v = await G.getLatestAvgPrice();
+                if (v) return Math.round(v);
+            }
+        } catch (e) { console.warn('[Inventory] 금재고 평단가 조회 실패:', e); }
+        return null;
+    },
+
+    async loadDiamondRates() {
+        if (this.diamondRates && this.diamondRates.length) return this.diamondRates;
+        const M = window.ManufacturingCostsModule;
+        if (M?.diamondRates?.length) { this.diamondRates = M.diamondRates; return this.diamondRates; }
+        try {
+            const snap = await this.db().collection('prices').doc('diamondRates').collection('items').get();
+            this.diamondRates = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        } catch (e) {
+            console.error('[Inventory] 나석단가표 로드 실패:', e);
+            this.diamondRates = [];
+        }
+        return this.diamondRates;
+    },
+
+    async showCostDetailModal(itemId) {
+        if (!this.canManage()) { window.Utils.showNotification('관리자·매니저만 수정할 수 있습니다.', 'error'); return; }
+        const D = window.InventoryCostDetail;
+        const calc = this.calcFn();
+        if (!D || !calc) { window.Utils.showNotification('제조원가 모듈을 불러오지 못했습니다. 새로고침 후 다시 시도해주세요.', 'error'); return; }
+        const item = this.allItems.find(i => i.id === itemId);
+        if (!item) return;
+        const c = this.costs[itemId] || null;
+
+        // 초기값: 저장된 상세 > (구매취소 재입고) 원래 주문의 원가 항목 > 빈 값
+        let detail = null;
+        let origin = '';
+        if (D.hasDetail(c)) {
+            detail = { ...c.detail };
+            origin = `저장된 원가 상세 (${this.esc(c.updatedBy || '')})`;
+        } else if (c && c.sourceOrderId) {
+            try {
+                const snap = await this.db().collection('sales').doc('orders').collection('items').doc(c.sourceOrderId).get();
+                if (snap.exists) {
+                    const order = snap.data();
+                    detail = D.fromOrder(order);
+                    origin = `원래 주문 #${this.esc(c.sourceOrderNumber || c.sourceOrderId)} 의 원가 항목으로 미리 채웠습니다 ` +
+                        `(원래 주문 제조가격 ${this.won(order.manufacturingCost)}원). 저장을 눌러야 반영됩니다.`;
+                }
+            } catch (e) {
+                console.error('[Inventory] 원래 주문 로드 실패:', e);
+                origin = '원래 주문을 불러오지 못했습니다 — 직접 입력해주세요.';
+            }
+        }
+        if (!detail) {
+            detail = {};
+            D.DETAIL_KEYS.forEach(k => { detail[k] = null; });
+            detail.stoneArray = '';
+            detail.stoneMemo = '';
+        }
+        if ((detail.productWeight === null || detail.productWeight === undefined) && item.productWeight !== undefined && item.productWeight !== null && item.productWeight !== '') {
+            detail.productWeight = Number(item.productWeight);
+        }
+        let goldHint = '';
+        if (!(Number(detail.goldMarketPrice) > 0)) {
+            const g = await this.defaultGoldPrice(item);
+            if (g) { detail.goldMarketPrice = g; goldHint = ' (기본값: 금재고 평단가)'; }
+        }
+
+        const L = D.LABELS;
+        const v = k => (detail[k] === null || detail[k] === undefined ? '' : detail[k]);
+        const input = (k, extra = '') => `
+            <div class="form-group"><label>${L[k]}${k === 'goldMarketPrice' ? `<span style="font-size:11px;color:#6b7280;">${goldHint}</span>` : ''}</label>
+                <input type="number" name="${k}" min="0" step="0.01" inputmode="decimal" value="${this.esc(v(k))}" ${extra}></div>`;
+        const calcBox = k => `
+            <div class="form-group"><label>${L[k]} <span style="color:#9ca3af;font-size:0.75rem">(자동)</span></label>
+                <input type="text" name="${k}" readonly tabindex="-1" style="background:#f3f4f6;${k === 'manufacturingCost' ? 'font-weight:700;color:#1d4ed8;' : ''}"></div>`;
+        const meta = [item.color, item.size].filter(Boolean).join(' / ');
+        const stoneText = D.stoneSummary(detail.stoneArray);
+        const body = `
+            <p style="font-size:13px;margin-bottom:4px;"><b>${this.esc(item.productName)}</b> ${meta ? `<span style="color:#6b7280;">${this.esc(meta)}</span>` : ''}</p>
+            <p style="font-size:12px;color:#6b7280;margin-bottom:6px;">
+                현재 제조가격: ${c && c.manufacturingPrice !== undefined && c.manufacturingPrice !== null ? `${this.won(c.manufacturingPrice)}원 (${this.esc(this.sourceLabel(c.source))})` : '미입력'}
+                ${origin ? `<br><span id="invDetailOrigin" style="color:#6d28d9;">${origin}</span>` : ''}
+            </p>
+            <p style="font-size:12px;color:#6b7280;margin-bottom:10px;">제조가격(VAT포함) = 금값(VAT포함) + (물림비+공임+도금+나석+기타, VAT별도) × 1.1 — 제조원가표와 같은 계산입니다.</p>
+            <div class="form-grid" id="invDetailGrid">
+                ${input('productWeight')}${input('stoneWeight')}
+                ${input('goldWeight14k')}${input('goldWeightPure')}
+                ${input('goldMarketPrice')}${calcBox('goldValue_auto')}
+                ${input('goldValue')}${input('settingCost')}
+                ${input('laborCost')}${input('platingCost')}
+                ${input('stoneCostManual')}${calcBox('stoneCostRef')}
+                ${input('otherCost')}${calcBox('manufacturingCost')}
+                <div style="grid-column:1/-1;border-top:1px solid #e5e7eb;padding-top:12px;margin-top:4px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap;">
+                        <strong style="font-size:0.95rem;color:#1f2937;">나석 정보 <span style="font-size:11px;font-weight:400;color:#6b7280;">나석단가표 기준 · 수동입력이 있으면 수동값 우선</span></strong>
+                        <span>
+                            <button type="button" class="btn btn-sm btn-outline" id="invDetailStoneBtn">나석정보 입력</button>
+                            <button type="button" class="btn btn-sm btn-outline" id="invDetailStoneClear" style="color:#b91c1c;">비우기</button>
+                        </span>
+                    </div>
+                    <div id="invDetailStoneText" style="padding:10px;background:#f9fafb;border-radius:6px;border:1px solid #e5e7eb;min-height:36px;font-size:0.9rem;color:#374151;">${this.esc(stoneText || '나석정보가 입력되지 않았습니다')}</div>
+                    <input type="hidden" name="stoneArray" id="invDetailStoneArray" value="${this.esc(detail.stoneArray || '')}">
+                    <div class="form-group" style="margin-top:8px;"><label>나석 메모</label>
+                        <input type="text" name="stoneMemo" value="${this.esc(detail.stoneMemo || '')}" placeholder="예: 1캐럿 랩다이아 1개 별도 매입"></div>
+                </div>
+            </div>`;
+
+        const w = window.Utils.openModal(`원가 상세: ${this.esc(item.productName)}`, body, async (data, wrapper) => {
+            const { detail: nd, errors } = D.normalize(data);
+            if (errors.length) this.fail(`0 이상의 숫자로 입력해주세요: ${errors.join(', ')}`);
+            const doc = this.detailDoc(itemId, nd);
+            await this.db().collection(this.COL_COSTS).doc(itemId).set(doc);
+            wrapper.remove();
+            window.Utils.showNotification(`원가 상세 저장 · 제조가격 ${this.won(doc.manufacturingPrice)}원`, 'success');
+            await this.load();
+        }, '저장');
+
+        const form = w.querySelector('#modalForm');
+        const refresh = () => {
+            const { detail: cur } = D.normalize(Object.fromEntries(new FormData(form)));
+            const r = D.compute(cur, calc);
+            const set = (k, val) => { const el = form.querySelector(`[name="${k}"]`); if (el) el.value = this.won(val); };
+            set('goldValue_auto', r.goldValue_auto);
+            set('stoneCostRef', r.stoneCostRef);
+            set('manufacturingCost', r.manufacturingCost);
+        };
+        form.addEventListener('input', refresh);
+        refresh();
+        if (window.VatInputGuard) window.VatInputGuard.attach(form, w);
+
+        const arrInput = w.querySelector('#invDetailStoneArray');
+        const textEl = w.querySelector('#invDetailStoneText');
+        const setStones = arr => {
+            arrInput.value = arr && arr.length ? JSON.stringify(arr) : '';
+            textEl.textContent = D.stoneSummary(arrInput.value) || '나석정보가 입력되지 않았습니다';
+            refresh();
+        };
+        w.querySelector('#invDetailStoneClear')?.addEventListener('click', () => setStones([]));
+        w.querySelector('#invDetailStoneBtn')?.addEventListener('click', async () => {
+            if (!window.StoneInputModalModule) { window.Utils.showNotification('나석 입력 모듈을 불러오지 못했습니다.', 'error'); return; }
+            const rates = await this.loadDiamondRates();
+            window.StoneInputModalModule.open(rates, D.parseStones(arrInput.value), arr => setStones(arr));
+        });
+        return w;
     },
 
     showCostModal(itemId) {
@@ -795,14 +1014,16 @@ window.InventoryManagementModule = {
                 ${c ? `현재: ${this.won(c.manufacturingPrice)}원 (${this.esc(this.sourceLabel(c.source))}${c.rateProductName ? ' · ' + this.esc(c.rateProductName) : ''}${c.karat ? ' · ' + this.esc(c.karat) : ''})` : '현재: 미입력'}
                 ${legacy.length ? `<br>구 ERP 제조가격(참고): ${legacy.map(v => this.won(v)).join(' / ')}원` : ''}
             </p>
+            ${this.hasDetail(itemId) ? `<p id="invCostDetailNote" style="font-size:12px;color:#6d28d9;background:#faf5ff;border:1px solid #ede9fe;border-radius:6px;padding:8px 10px;margin-bottom:10px;">${this.detailAdjustNote()}<br>비우면 원가 상세도 함께 지워집니다.</p>` : ''}
             <div class="form-group"><label>제조가격 (원) <span style="font-size:11px;color:#6b7280;">비우면 미입력</span></label>
                 <input type="number" name="manufacturingPrice" id="invCostInput" min="0" step="1" value="${c ? Number(c.manufacturingPrice) : ''}"></div>`;
         window.Utils.openModal('제조가격 입력', body, async (data, w) => {
             const price = this.parsePrice(data.manufacturingPrice);
             if (Number.isNaN(price)) this.fail('제조가격은 0 이상의 숫자로 입력해주세요.');
-            await this.saveCost(itemId, price);
+            const res = await this.saveCost(itemId, price);
             w.remove();
-            window.Utils.showNotification('제조가격이 저장되었습니다.', 'success');
+            window.Utils.showNotification(res && res.adjusted
+                ? `제조가격이 저장되었습니다 · 원가 상세 기타비용 ${res.adjusted > 0 ? '+' : ''}${this.won(res.adjusted)}원 조정` : '제조가격이 저장되었습니다.', 'success');
             await this.load();
         }, '저장');
         setTimeout(() => document.getElementById('invCostInput')?.focus(), 50);
@@ -870,7 +1091,9 @@ window.InventoryManagementModule = {
     resaleBoxHtml(item) {
         const c = this.costs[item.id] || {};
         const price = Number(c.manufacturingPrice) > 0 ? Number(c.manufacturingPrice) : null;
-        const src = c.sourceOrderId
+        const src = this.hasDetail(item.id)
+            ? `재고 원가 상세 → 상세 항목(금중량·금시세·물림비·공임·도금·나석·기타)을 복사`
+            : c.sourceOrderId
             ? `구매취소 재입고 (원래 주문 #${this.esc(c.sourceOrderNumber || c.sourceOrderId)}) → 원래 주문의 원가 항목을 복사`
             : (price !== null ? `재고 제조가격 ${this.won(price)}원 → ÷1.1 을 '기타비용'에 입력` : '재고에 제조가격이 없어 원가는 입력되지 않습니다');
         const show = item.status === '재판매' ? '' : 'display:none;';
@@ -955,7 +1178,10 @@ window.InventoryManagementModule = {
             if (sSnap.exists) source = { id: sSnap.id, ...sSnap.data() };
         }
         const invPrice = Number(c.manufacturingPrice) > 0 ? Number(c.manufacturingPrice) : null;
-        const built = R.buildCostFields(target, source, invPrice, d => M.calculate(d));
+        const calc = d => M.calculate(d);
+        // 우선순위: 재고 원가 상세 > 원래 주문 > 제조가격만 (2026-12-06)
+        const invDetail = this.hasDetail(item.id) ? window.InventoryCostDetail.asOrderLike(c.detail, calc) : null;
+        const built = R.buildCostFields(target, source, invPrice, calc, invDetail);
         if (!built.fields) {
             window.Utils.showNotification('재고에 제조가격이 없어 원가는 입력하지 않고 상태만 변경합니다.', 'info');
             return { orderNumber: '' };

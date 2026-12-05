@@ -271,12 +271,12 @@ function assertPreserved(before, after) {
         assert.strictEqual(d.sourceOrderNumber, 'N-9');
         assert.strictEqual(INV.sourceLabel('order_cancel'), '구매취소 재입고');
         assert.deepStrictEqual(INV.linkFieldsFor('none'), {});
-        // 다시 불러오기: order_cancel 값은 기본 덮어쓰기 대상(auto)이 아님
+        // 다시 불러오기 (2026-12-06): 제조가격이 이미 있는 재고(order_cancel 포함)는 목록에서 제외
         INV.allItems = [{ id: 'inv_x', productName: 'P', color: '14K화이트' }];
         INV.rates = [{ productName: 'P', productCost: 999 }];
         const plan = INV.buildReloadPlan();
-        assert.strictEqual(plan.auto.length, 0);
-        assert.strictEqual(plan.manual.length, 1);
+        assert.strictEqual(plan.rows.length, 0);
+        assert.strictEqual(plan.priced, 1);
     });
 
 

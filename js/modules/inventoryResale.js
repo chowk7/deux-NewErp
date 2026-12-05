@@ -4,7 +4,9 @@
  * 재고관리 상태 변경에서 '재판매'를 고르고 판매된 주문을 선택하면,
  * 그 주문(sales/orders/items)의 제조원가표 항목을 재고의 원가로 채운다.
  *
- *   원가 출처
+ *   원가 출처 (우선순위: 재고 원가 상세 > 원래 주문 > 제조가격만)
+ *   0) 재고 원가 상세(inventory_costs.detail, 2026-12-06)가 있으면: 그 항목(금중량·금시세·금값·물림비·공임·도금·기타)을 복사하고,
+ *      나석은 상세에서 실제 적용된 나석가격(수동값 또는 나석 목록 참고값)을 '나석가격(수동입력)'으로 넣는다.
  *   1) 구매취소 재입고 재고(inventory_costs.sourceOrderId 있음):
  *      원래 주문의 원가 항목(금중량·금시세·금값·물림비·공임·도금·기타)을 복사하고,
  *      나석은 원래 주문에서 실제 적용된 나석가격(수동값 또는 참고값)을 '나석가격(수동입력)'으로 넣는다
@@ -42,22 +44,28 @@
      * @param {object|null} source  원래 주문 (구매취소 재입고 재고일 때)
      * @param {number|null} invPrice  재고 제조가격 (VAT포함)
      * @param {function} calc  ManufacturingCostsModule.calculate
+     * @param {object|null} invDetail  재고 원가 상세 (InventoryCostDetail.asOrderLike 결과: 제조원가표 필드 + manufacturingCost·stoneCostRef)
      * @returns {{fields, mode, expected, result, adjusted}}  fields 가 null 이면 원가 자료 없음
+     *          mode: 'detail'(재고 상세) / 'source'(원래 주문) / 'price'(제조가격만) / 'none'
      */
-    function buildCostFields(target, source, invPrice, calc) {
+    function buildCostFields(target, source, invPrice, calc, invDetail = null) {
+        const detCost = invDetail ? num(invDetail.manufacturingCost) : null;
+        const useDetail = !!invDetail && detCost !== null && detCost > 0;
         const srcCost = source ? num(source.manufacturingCost) : null;
-        const useSource = !!source && srcCost !== null && srcCost > 0;
-        const expected = invPrice !== null && invPrice !== undefined && invPrice > 0 ? invPrice : (useSource ? srcCost : null);
+        const useSource = !useDetail && !!source && srcCost !== null && srcCost > 0;
+        const base = useDetail ? invDetail : (useSource ? source : null);
+        const baseCost = useDetail ? detCost : (useSource ? srcCost : null);
+        const expected = invPrice !== null && invPrice !== undefined && invPrice > 0 ? invPrice : baseCost;
         if (expected === null) return { fields: null, mode: 'none', expected: null };
 
         const fields = {};
         COPY_KEYS.forEach(k => { fields[k] = null; });
         CLEAR_STONE_KEYS.forEach(k => { fields[k] = null; });
         let mode;
-        if (useSource) {
-            mode = 'source';
-            COPY_KEYS.forEach(k => { const v = source[k]; fields[k] = (v === undefined || v === '') ? null : v; });
-            fields.stoneCostManual = sourceStoneUsed(source) || null;
+        if (base) {
+            mode = useDetail ? 'detail' : 'source';
+            COPY_KEYS.forEach(k => { const v = base[k]; fields[k] = (v === undefined || v === '') ? null : v; });
+            fields.stoneCostManual = sourceStoneUsed(base) || null;
         } else {
             mode = 'price';
             fields.stoneCostManual = null;
