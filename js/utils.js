@@ -101,7 +101,8 @@ window.Utils = {
                     if (wrapper.isConnected) wrapper.remove();
                 } catch (err) {
                     console.error('[openModal] 저장 오류:', err);
-                    this.showNotification('저장 중 오류가 발생했습니다: ' + (err?.message || err), 'error', 6000);
+                    // 입력 검증 실패(err.silent)는 이미 안내했으므로 일반 오류 알림을 생략
+                    if (!err?.silent) this.showNotification('저장 중 오류가 발생했습니다: ' + (err?.message || err), 'error', 6000);
                 } finally {
                     if (submitBtn && submitBtn.isConnected) { submitBtn.disabled = false; submitBtn.textContent = origText; }
                 }
@@ -450,6 +451,8 @@ window.Utils = {
         const numberKeys = new Set();
         fields.forEach(f => {
             labelToKey[f.label] = f.key;
+            // 라벨을 바꾼 항목은 예전 CSV 헤더도 읽는다 (예: '연락처' → '고객(구매자) 핸드폰 번호')
+            (f.aliases || []).forEach(a => { if (!(a in labelToKey)) labelToKey[a] = f.key; });
             if (f.type === 'number') numberKeys.add(f.key);
         });
 

@@ -40,7 +40,8 @@ window.SalesManagementModule = {
         // 자사몰(공식 온라인 스토어) 할부 개월수 0~24 — 없으면 '기타'(기존 주문). js/modules/installmentCommission.js
         { key: 'installmentMonths', label: '할부개월(자사몰)', type: 'installment', defaultRequired: false },
         { key: 'recipient',       label: '수령인',        type: 'text',   defaultRequired: false },
-        { key: 'phone',           label: '연락처',        type: 'text',   defaultRequired: false },
+        // 고객(구매자) 핸드폰 번호 — 수동 입력·수정 시 항상 필수 (2026-12-11, js/modules/phoneGuard.js). 예전 CSV 헤더 '연락처'도 읽음
+        { key: 'phone',           label: '고객(구매자) 핸드폰 번호', type: 'text', defaultRequired: true, alwaysRequired: true, aliases: ['연락처'] },
         { key: 'address',         label: '주소',          type: 'text',   defaultRequired: false },
         { key: 'addressDetail',   label: '주소상세',      type: 'text',   defaultRequired: false },
         { key: 'postalCode',      label: '우편번호',      type: 'text',   defaultRequired: false },
@@ -442,7 +443,16 @@ window.SalesManagementModule = {
                                 ${self.ORDER_FIELDS.filter(f => f.type !== 'status' && f.type !== 'computed').map(f => {
                                     const val = order[f.key] || '';
                                     const isRequired = f.defaultRequired;
-                                    if (f.key === 'productName') {
+                                    if (f.key === 'phone') {
+                                        return `
+                                            <div style="display: flex; flex-direction: column; gap: 2px;">
+                                                <label style="font-size: 12px; color: #666;">${f.label} *</label>
+                                                <input type="tel" name="order_${idx}_phone" value="${String(val).replace(/"/g, '&quot;')}"
+                                                    inputmode="tel" placeholder="예) 010-1234-5678"
+                                                    style="padding: 6px; border: 1px solid #ccc; border-radius: 4px;">
+                                            </div>
+                                        `;
+                                    } else if (f.key === 'productName') {
                                         return `
                                             <div style="display: flex; flex-direction: column; gap: 2px;">
                                                 <label style="font-size: 12px; color: #666;">${f.label}${isRequired ? ' *' : ''}</label>
@@ -578,6 +588,19 @@ window.SalesManagementModule = {
                     }
                 }
             }
+
+            // 고객(구매자) 핸드폰 번호 필수 + 형식 검증 (저장은 숫자만 — 아래 기본 필드 업데이트에서 반영)
+            const syncPhones = [];
+            for (let idx = 0; idx < originalOrders.length; idx++) {
+                const phoneInput = document.querySelector(`[name="order_${idx}_phone"]`);
+                const check = window.PhoneGuard.normalize(phoneInput?.value);
+                if (!check.ok) {
+                    window.Utils.showNotification(`주문 ${idx + 1}: ${check.message}`, 'error', 5000);
+                    phoneInput?.focus();
+                    throw window.PhoneGuard.validationError(check.message);
+                }
+                syncPhones[idx] = check.value;
+            }
             
             // Firestore 문서 먼저 생성 (ID 필요)
             const docRefs = [];
@@ -623,6 +646,8 @@ window.SalesManagementModule = {
                     }
                 });
                 
+                updated.phone = syncPhones[idx];
+
                 // 옵션명 자동생성
                 if (!updated.optionName || updated.optionName === '') {
                     const parts = [
@@ -724,6 +749,8 @@ window.SalesManagementModule = {
             self.allOrders = [];
             await self.loadOrders(1);
         } catch (err) {
+            // 입력 검증 실패는 모달을 닫지 않도록 openModal 로 다시 던진다 (안내는 이미 표시)
+            if (err?.silent) throw err;
             console.error('[SalesManagement] 저장 실패:', err);
             window.Utils.showNotification('저장 실패: ' + err.message, 'error');
         }
@@ -1747,7 +1774,7 @@ window.SalesManagementModule = {
 
         const body = cancelBanner + `<div class="form-grid">` +
             this.ORDER_FIELDS.filter(f => f.type !== 'status' && f.type !== 'computed').map(f => {
-                const isRequired = req.includes(f.key);
+                const isRequired = req.includes(f.key) || !!f.alwaysRequired;
                 let val = order?.[f.key] ?? '';
 
                 // 날짜 포맷
@@ -1828,6 +1855,11 @@ window.SalesManagementModule = {
                         + String(Math.floor(Math.random()*10));
                     input = `<input type="${f.type}" name="${f.key}" value="${_auto}"
                                 ${isRequired ? 'required' : ''}>`;
+                } else if (f.key === 'phone') {
+                    // 고객(구매자) 핸드폰 번호: 필수, 하이픈 허용 (저장은 숫자만)
+                    input = `<input type="tel" name="phone" value="${String(val).replace(/"/g, '&quot;')}"
+                                inputmode="tel" autocomplete="off" placeholder="예) 010-1234-5678" required
+                                oninvalid="this.setCustomValidity(this.value.trim() ? '' : '고객 핸드폰 번호를 입력해 주세요')" oninput="this.setCustomValidity('')">`;
                 } else if (f.key === 'size') {
                     // 사이즈: 예시 표시
                     input = `<input type="${f.type}" name="${f.key}" value="${val}"
@@ -1914,6 +1946,15 @@ window.SalesManagementModule = {
                     );
                     throw new Error('고객 미등록');
                 }
+
+                // 고객(구매자) 핸드폰 번호 필수 + 형식 검증, 저장은 숫자만
+                const phoneCheck = window.PhoneGuard.normalize(data.phone);
+                if (!phoneCheck.ok) {
+                    window.Utils.showNotification(phoneCheck.message, 'error', 5000);
+                    w.querySelector('[name="phone"]')?.focus();
+                    throw window.PhoneGuard.validationError(phoneCheck.message);
+                }
+                data.phone = phoneCheck.value;
 
                 // 동명이인 레이블(박수진(3456)) 대신 실제 고객명(박수진) 저장
                 const actualName = w.querySelector('#_actualCustomerName')?.value;
@@ -2225,6 +2266,8 @@ window.SalesManagementModule = {
 
                 Object.entries(fieldMap).forEach(([fieldName, fieldValue]) => {
                     const input = wrapper.querySelector(`[name="${fieldName}"]`);
+                    // 고객목록에 번호가 없으면 이미 입력한 핸드폰 번호를 지우지 않는다
+                    if (fieldName === 'phone' && !fieldValue) return;
                     if (input) input.value = fieldValue;
                 });
 
@@ -2270,8 +2313,9 @@ window.SalesManagementModule = {
                                 <input type="email" name="newCustomerEmail">
                             </div>
                             <div class="form-group">
-                                <label>전화번호</label>
-                                <input type="text" name="newCustomerPhone">
+                                <label>핸드폰 번호 <span style="color:red">*</span></label>
+                                <input type="tel" name="newCustomerPhone" inputmode="tel" placeholder="예) 010-1234-5678" required
+                                    oninvalid="this.setCustomValidity(this.value.trim() ? '' : '고객 핸드폰 번호를 입력해 주세요')" oninput="this.setCustomValidity('')">
                             </div>
                             <div class="form-group">
                                 <label>우편번호</label>
@@ -2296,6 +2340,13 @@ window.SalesManagementModule = {
                         '신규 고객 정보 입력',
                         customerBody,
                         async (data, modal) => {
+                            const newPhoneCheck = window.PhoneGuard.normalize(data.newCustomerPhone);
+                            if (!newPhoneCheck.ok) {
+                                window.Utils.showNotification(newPhoneCheck.message, 'error', 5000);
+                                modal.querySelector('[name="newCustomerPhone"]')?.focus();
+                                throw window.PhoneGuard.validationError(newPhoneCheck.message);
+                            }
+                            data.newCustomerPhone = newPhoneCheck.value;
                             const customerId = `CUST_${Date.now()}`;
                             const customerData = {
                                 id: customerId,
