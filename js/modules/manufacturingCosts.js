@@ -543,7 +543,8 @@ window.ManufacturingCostsModule = {
             if (headerCheckbox) {
                 headerCheckbox.addEventListener('change', (e) => {
                     mfgTable.querySelectorAll('tbody .row-checkbox').forEach(cb => cb.checked = e.target.checked);
-                    this.updateBulkDeleteBtn();
+                    // 제조원가표에는 일괄 작업 버튼이 없다 (없는 함수 호출로 나던 오류 수정, 2026-12-14)
+                    if (typeof this.updateBulkDeleteBtn === 'function') this.updateBulkDeleteBtn();
                 });
             }
 

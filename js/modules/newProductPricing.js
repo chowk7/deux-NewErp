@@ -252,6 +252,10 @@ window.NewProductPricingModule = {
     },
 
     async load() {
+        // 설정 2건과 목록을 동시에 읽는다 (2026-12-14, 순차 → 병렬)
+        const listPromise = window.firebaseDb
+            .collection('prices').doc('newProductPricing').collection('items')
+            .orderBy('createdAt', 'desc').get();
         const [settingsDoc, deptSettingsDoc] = await Promise.all([
             window.firebaseDb.collection('prices').doc('settings').get(),
             window.firebaseDb.collection('adminSettings').doc('discount').get()
@@ -268,9 +272,7 @@ window.NewProductPricingModule = {
             departmentStonePriceMatrix: window.Utils.normalizeDeptStoneRowsFromPrices(stonePrices)
         };
 
-        const snap = await window.firebaseDb
-            .collection('prices').doc('newProductPricing').collection('items')
-            .orderBy('createdAt', 'desc').get();
+        const snap = await listPromise;
         this.products = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         this.sortState = { column: null, direction: 'asc' };
         this.activeCategory = '전체';
@@ -384,6 +386,7 @@ window.NewProductPricingModule = {
                 <td>
                     <button class="btn btn-sm btn-primary" data-action="editItem" data-id="${p.id}">수정</button>
                     <button type="button" class="btn btn-sm btn-secondary np-copy-rates-btn" data-action="copyToRates" data-id="${p.id}">📿 제품가격표에 추가</button>
+                    <button type="button" class="btn btn-sm btn-danger m-only-btn" data-action="deleteItem" data-id="${p.id}">삭제</button>
                 </td>
             </tr>`).join('');
 

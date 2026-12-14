@@ -699,3 +699,74 @@ html.is-mobile table.m-cardify tr.pl-total-row td:first-child {
 
 /* 신제품가격산정 카드: 체크박스 칸이 숨겨지므로 카드마다 "제품가격표에 추가" 버튼을 보인다 */
 html.is-mobile #newProductPricingTbody .np-copy-rates-btn { display: inline-block; }
+
+/* ===== 2026-12-14: 선택 체크·선택 작업 바·필터/정렬 (mobileLayout) ===== */
+html.is-mobile #diamondDownloadBtns, html.is-mobile #productDownloadBtns, html.is-mobile #optionDownloadBtns,
+html.is-mobile #integratedDownloadBtns { display: inline-block !important; }
+html.is-mobile .m-only-btn { display: inline-block; }
+
+/* 카드 맨 위 선택 체크 */
+html.is-mobile table.m-cardify td.m-select {
+    justify-content: flex-start;
+    align-items: center;
+    padding: 4px 0 6px;
+}
+html.is-mobile table.m-cardify td.m-select::before { content: '선택'; order: 2; max-width: none; }
+html.is-mobile table.m-cardify td.m-select input[type="checkbox"],
+html.is-mobile .m-card-check input[type="checkbox"],
+html.is-mobile .m-select-bar input[type="checkbox"] { width: 22px; height: 22px; margin: 0; flex: 0 0 auto; }
+html.is-mobile table.m-cardify tr.m-checked, html.is-mobile .m-card.m-checked { border-color: var(--primary-color); box-shadow: 0 0 0 1px var(--primary-color) inset; }
+
+/* 선택 작업 바: 평소엔 목록 위 한 줄, 1건 이상 고르면 하단 탭바 위에 고정 */
+.m-select-wrap, .m-select-bar, .m-tools { display: none; }
+html.is-mobile .m-select-wrap { display: block; }
+html.is-mobile .m-select-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 0;
+    padding: 8px 12px;
+    background: #fff;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+}
+html.is-mobile .m-select-bar label { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 0.95rem; }
+html.is-mobile .m-select-bar .m-sel-count { flex: 1 1 auto; color: var(--text-light); font-size: 0.9rem; text-align: right; }
+html.is-mobile .m-select-bar .m-sel-actions { display: none; min-height: 40px; }
+html.is-mobile .m-select-wrap { min-height: 58px; }
+html.is-mobile .m-select-bar.active {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    margin: 0;
+    bottom: calc(var(--m-tab-h) + var(--m-safe-b) + 8px);
+    z-index: 840;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+    border-color: var(--primary-color);
+}
+html.is-mobile .m-select-bar.active .m-sel-count { color: var(--primary-color); font-weight: 700; }
+html.is-mobile .m-select-bar.active .m-sel-actions { display: inline-flex; }
+/* 선택 작업 바가 있으면 원래 일괄 버튼은 바의 "선택 작업" 시트로 쓴다 */
+html.is-mobile .button-group .m-bulk-src { display: none !important; }
+
+/* 필터·정렬 줄 */
+html.is-mobile .m-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; align-items: center; }
+html.is-mobile .m-tools select.m-sort { flex: 1 1 160px; min-height: 40px; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 10px; background: #fff; font-size: 0.95rem; }
+html.is-mobile .m-tools .m-filter-toggle { min-height: 40px; }
+html.is-mobile .m-filter-panel { display: none; flex-basis: 100%; background: #fff; border: 1px solid var(--border-color); border-radius: 12px; padding: 10px 12px; }
+html.is-mobile .m-filter-panel.open { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: 8px 10px; }
+html.is-mobile .m-filter-panel label { display: flex; flex-direction: column; gap: 3px; margin: 0; font-size: 0.8rem; color: var(--text-light); }
+html.is-mobile .m-filter-panel input, html.is-mobile .m-filter-panel select { min-height: 38px; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 16px; width: 100%; }
+html.is-mobile .m-filter-panel .m-filter-reset { grid-column: 1 / -1; min-height: 40px; }
+
+/* 매출표 카드: 선택 체크·첨부 */
+html.is-mobile .m-card-check { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--text-light); margin: 0 0 6px; }
+html.is-mobile .m-card-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+html.is-mobile .m-card-files .btn { min-height: 34px; padding: 4px 10px; font-size: 0.82rem; }
+html.is-mobile .m-card-actions .m-card-del { color: var(--danger-color); border-color: #fca5a5; }
+/* 팝업 안 선택 바는 제자리 (팝업 위로 띄우지 않음) */
+html.is-mobile .m-select-bar.m-inline.active { position: static; box-shadow: none; }
+html.is-mobile [data-modal] .m-select-wrap { min-height: 0; }
+/* 매출표 카드 버튼 5개 (수정·상태·A/S·구매취소·삭제) */
+html.is-mobile .m-card-actions { grid-template-columns: repeat(5, 1fr); }
+html.is-mobile .m-card-actions .btn { font-size: 0.85rem; }

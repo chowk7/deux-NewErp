@@ -26,6 +26,10 @@ window.AdminExpensesModule = {
     filteredExpenses: [],
     filterYear: new Date().getFullYear(),
     filterMonth: '',
+    // 페이지 나눔 + 선택 (2026-12-14): 선택은 페이지와 무관하게 유지, 전체선택 = 검색 결과 전체 (기존 PC 동작)
+    pageSize: 50,
+    currentPage: 1,
+    selectedIds: new Set(),
     sortState: { column: 'date', direction: 'desc' },
     COMMON_PATH_LABEL: '공통(간접비)',
     COMMON_FILTER_VALUE: '__common__',
@@ -70,6 +74,7 @@ window.AdminExpensesModule = {
         document.getElementById('bulkDeleteAdminExpenseBtn')
             ?.addEventListener('click', () => this.bulkDelete());
 
+        this.renderYearOptions();
         document.getElementById('expenseYearFilter')
             ?.addEventListener('change', (e) => {
                 this.filterYear = e.target.value;
@@ -142,6 +147,18 @@ window.AdminExpensesModule = {
     openDisplaySettings() {
         window.Utils.openDisplayFieldsModal('adminExpenses', this.FIELDS,
             () => this.load());
+    },
+
+    /** 연도 선택칸: 전체 + 2024 ~ 올해, 처음엔 올해 (조회도 올해만) */
+    renderYearOptions() {
+        const select = document.getElementById('expenseYearFilter');
+        if (!select) return;
+        const thisYear = new Date().getFullYear();
+        const cur = String(this.filterYear ?? '');
+        const years = [];
+        for (let y = Math.max(thisYear, parseInt(cur, 10) || thisYear); y >= 2024; y--) years.push(y);
+        select.innerHTML = '<option value="">전체</option>' + years.map(y => `<option value="${y}">${y}</option>`).join('');
+        select.value = cur;
     },
 
     async load() {
@@ -229,6 +246,9 @@ window.AdminExpensesModule = {
 
         this.filteredExpenses = data;
         this.expenses = data;
+        // 검색·정렬이 바뀌면 기존처럼 선택을 풀고 첫 페이지로
+        this.selectedIds = new Set();
+        this.currentPage = 1;
         this.renderTable();
         this.renderSummary();
         this.renderResultCount();
@@ -308,10 +328,14 @@ window.AdminExpensesModule = {
         if (!tbody) return;
         if (this.expenses.length === 0) {
             tbody.innerHTML = `<tr><td colspan="10" style="text-align:center">데이터가 없습니다.</td></tr>`;
+            this.renderPagination();
             this.updateBulkDeleteButton();
             return;
         }
-        tbody.innerHTML = this.expenses.map(e => {
+        const totalPages = Math.max(1, Math.ceil(this.expenses.length / this.pageSize));
+        if (this.currentPage > totalPages) this.currentPage = totalPages;
+        const start = (this.currentPage - 1) * this.pageSize;
+        tbody.innerHTML = this.expenses.slice(start, start + this.pageSize).map(e => {
             // date를 포맷팅
             let dateStr = '-';
             if (e.date) {
@@ -323,7 +347,7 @@ window.AdminExpensesModule = {
             }
             return `
             <tr>
-                <td style="text-align:center;"><input type="checkbox" class="admin-expense-row-checkbox" data-id="${e.id}"></td>
+                <td style="text-align:center;"><input type="checkbox" class="admin-expense-row-checkbox" data-id="${e.id}" ${this.selectedIds.has(e.id) ? 'checked' : ''}></td>
                 <td>${dateStr}</td>
                 <td><span class="badge">${e.accountType || '-'}</span></td>
                 <td>${e.purchasePath ? `<span class="badge badge-path">${e.purchasePath}</span>` : `<span style="color:#9ca3af;">${this.COMMON_PATH_LABEL}</span>`}</td>
@@ -373,8 +397,10 @@ window.AdminExpensesModule = {
 
             const headerCheckbox = document.getElementById('adminExpenseHeaderCheckbox');
             if (headerCheckbox) {
-                headerCheckbox.checked = false;
                 headerCheckbox.onchange = (e) => {
+                    // 전체선택 = 검색 결과 전체 (페이지 나눔 전과 같은 범위)
+                    if (e.target.checked) this.expenses.forEach(x => this.selectedIds.add(x.id));
+                    else this.selectedIds.clear();
                     table.querySelectorAll('tbody .admin-expense-row-checkbox').forEach((cb) => {
                         cb.checked = e.target.checked;
                     });
@@ -383,24 +409,38 @@ window.AdminExpensesModule = {
             }
 
             table.querySelectorAll('tbody .admin-expense-row-checkbox').forEach((checkbox) => {
-                checkbox.addEventListener('change', () => this.updateBulkDeleteButton());
+                checkbox.addEventListener('change', () => {
+                    if (checkbox.checked) this.selectedIds.add(checkbox.dataset.id);
+                    else this.selectedIds.delete(checkbox.dataset.id);
+                    this.updateBulkDeleteButton();
+                });
             });
         }
+        this.renderPagination();
         this.updateBulkDeleteButton();
+    },
+
+    renderPagination() {
+        const box = document.getElementById('adminExpensesPagination');
+        if (!box || !window.ErpPager) return;
+        window.ErpPager.render(box, {
+            page: this.currentPage, pageSize: this.pageSize, total: this.expenses.length,
+            onChange: (page, size) => { this.currentPage = page; this.pageSize = size; this.renderTable(); }
+        });
     },
 
     updateBulkDeleteButton() {
         const button = document.getElementById('bulkDeleteAdminExpenseBtn');
         if (!button) return;
-        const checkedCount = document.querySelectorAll('#adminExpensesTable tbody .admin-expense-row-checkbox:checked').length;
+        const checkedCount = this.selectedIds.size;
+        const headerCheckbox = document.getElementById('adminExpenseHeaderCheckbox');
+        if (headerCheckbox) headerCheckbox.checked = checkedCount > 0 && checkedCount === this.expenses.length;
         button.style.display = checkedCount > 0 ? '' : 'none';
         button.textContent = `🗑️ 선택 삭제 (${checkedCount})`;
     },
 
     getSelectedExpenseIds() {
-        return Array.from(document.querySelectorAll('#adminExpensesTable tbody .admin-expense-row-checkbox:checked'))
-            .map((checkbox) => checkbox.dataset.id)
-            .filter(Boolean);
+        return [...this.selectedIds].filter(Boolean);
     },
 
     async bulkDelete() {

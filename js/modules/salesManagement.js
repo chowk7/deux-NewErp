@@ -1161,21 +1161,27 @@ window.SalesManagementModule = {
 
     async loadOrders(page = 1) {
         try {
-            this.orderRequired = await window.Utils.getRequiredFields('orders');
             this.currentPage = page || 1;
 
             // 처음 로드일 때만 Firebase에서 전체 데이터 조회
+            // 필수항목·제품가격표·주문을 동시에 읽는다 (2026-12-14, 순차 → 병렬. 계산은 셋 다 받은 뒤 그대로)
             if (this.allOrders.length === 0) {
-                await this.loadProductRates();
-                const snap = await window.firebaseDb
-                    .collection('sales').doc('orders').collection('items')
-                    .orderBy('createdAt', 'desc')
-                    .get();
+                const [required, , snap] = await Promise.all([
+                    window.Utils.getRequiredFields('orders'),
+                    this.loadProductRates(),
+                    window.firebaseDb
+                        .collection('sales').doc('orders').collection('items')
+                        .orderBy('createdAt', 'desc')
+                        .get()
+                ]);
+                this.orderRequired = required;
                 this.allOrders = this.normalizeOrderDisplayFields(
                     this.attachExpectedProfit(
                         snap.docs.map(d => ({ id: d.id, ...d.data() }))
                     )
                 );
+            } else {
+                this.orderRequired = await window.Utils.getRequiredFields('orders');
             }
 
             this.applyOrderFilters();
@@ -1522,6 +1528,8 @@ window.SalesManagementModule = {
                 headerCheckbox.addEventListener('change', (e) => {
                     const allCheckboxes = table.querySelectorAll('tbody .row-checkbox');
                     allCheckboxes.forEach(cb => cb.checked = e.target.checked);
+                    // 개별 행 체크와 같은 경로로 서류·삭제 버튼과 선택 수 갱신 (2026-12-14)
+                    this.updateOrderBulkDeleteBtn();
                 });
             }
 

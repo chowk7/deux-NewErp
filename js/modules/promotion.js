@@ -45,6 +45,8 @@ window.PromotionModule = {
         const container = document.getElementById('promotionContent');
         if (!container) return;
 
+        // 저장된 프로모션도 같이 읽는다 (2026-12-14, 순차 → 병렬)
+        const savedPromise = this.loadSavedPromotions();
         const [settingsDoc, deptSettingsDoc, diamondRatesSnap, productSnap] = await Promise.all([
             window.firebaseDb.collection('prices').doc('settings').get(),
             window.firebaseDb.collection('adminSettings').doc('discount').get(),
@@ -67,7 +69,7 @@ window.PromotionModule = {
         this.diamondRates = diamondRatesSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         this.products = productSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-        await this.loadSavedPromotions();
+        await savedPromise;
         this.renderPage();
     },
 

@@ -777,3 +777,29 @@ th.resizable .col-resize-handle.dragging {
 
 /* 신제품가격산정: 카드별 "제품가격표에 추가" 버튼은 모바일 전용 (PC는 체크박스 + 상단 일괄 버튼) */
 #newProductPricingTbody .np-copy-rates-btn { display: none; }
+
+/* ===== 2026-12-14: 다운로드 버튼·모바일 전용 버튼·불러오는 중 ===== */
+/* 고객목록표·매출표·판관비의 양식/데이터 다운로드는 열어 주는 코드가 없어 늘 숨어 있었다 → 항상 표시 */
+#customerDownloadBtns, #ordersDownloadBtns, #adminDownloadBtns { display: inline-block !important; }
+/* 모바일 카드에서만 쓰는 단건 버튼 (PC 표는 기존 그대로) */
+.m-only-btn { display: none; }
+/* 메뉴 이동 직후 데이터 받는 동안 표시 (0.15초 안에 끝나면 보이지 않음) */
+.content-section.erp-loading::before {
+    content: '불러오는 중…';
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    margin: 0 0 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: 0.9rem;
+    opacity: 0;
+    animation: erp-loading-in 0s linear 0.15s forwards;
+}
+@keyframes erp-loading-in { to { opacity: 1; } }
+/* PC 버튼 줄: 일괄 버튼(서류 6종·삭제)이 붙으면 버튼이 세로로 찌그러지던 문제 → 줄바꿈 (2026-12-14) */
+html:not(.is-mobile) .button-group { flex-wrap: wrap; row-gap: 8px; }
+html:not(.is-mobile) .button-group .btn { white-space: nowrap; }

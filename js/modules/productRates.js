@@ -316,6 +316,10 @@ window.ProductRatesModule = {
     },
 
     async load() {
+        // 설정 2건과 목록을 동시에 읽는다 (2026-12-14, 순차 → 병렬)
+        const listPromise = window.firebaseDb
+            .collection('prices').doc('productRates').collection('items')
+            .orderBy('createdAt', 'desc').get();
         const [settingsDoc, deptSettingsDoc] = await Promise.all([
             window.firebaseDb.collection('prices').doc('settings').get(),
             window.firebaseDb.collection('adminSettings').doc('discount').get()
@@ -336,9 +340,7 @@ window.ProductRatesModule = {
         // DI store management는 이 값을 읽기 전용으로만 가져다 쓰고, 여기 제품
         // 가격표에서만 입력/수정한다 (구 adminSettings/productDiscounts 동기화는
         // 제거함 - 두 값이 어긋나면 옛 컬렉션 값이 새 값을 덮어쓰는 문제가 있었음).
-        const snap = await window.firebaseDb
-            .collection('prices').doc('productRates').collection('items')
-            .orderBy('createdAt', 'desc').get();
+        const snap = await listPromise;
         this.products = snap.docs.map(d => ({
             id: d.id,
             ...d.data(),

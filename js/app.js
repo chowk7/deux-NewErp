@@ -214,7 +214,8 @@ class DiamonJewelryApp {
                     this.updateHistory(this.buildHistoryState('dashboard', { menuId }), historyMode);
                 }
 
-                // 해당 모듈 로드
+                // 해당 모듈 로드 — 받는 동안 '불러오는 중' 표시 (2026-12-14)
+                section.classList.add('erp-loading');
                 try {
                     if (menuId === 'dashboard') {
                         await this.loadDashboard();
@@ -254,6 +255,8 @@ class DiamonJewelryApp {
                 } catch (error) {
                     console.error(`[App] 메뉴 로드 실패 (${menuId}):`, error);
                     window.Utils.showNotification(`데이터 로드 실패: ${error.message}`, 'error');
+                } finally {
+                    section.classList.remove('erp-loading');
                 }
             }
         }

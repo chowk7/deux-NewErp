@@ -420,6 +420,7 @@
                         <td style="text-align:right;${e.stockAfter < 0 ? 'color:#b91c1c;font-weight:600;' : ''}">${fmtG(e.stockAfter)}${e.stockOverridden ? ' <span title="수동 고정값" style="color:#9a3412;">(고정)</span>' : ''}</td>
                         <td style="text-align:center;">
                             <button class="btn btn-sm btn-primary" data-action="showForm" data-id="${e.id}">수정</button>
+                            <button type="button" class="btn btn-sm btn-danger m-only-btn" data-action="deleteItem" data-id="${e.id}">삭제</button>
                         </td>
                     </tr>`;
                 }

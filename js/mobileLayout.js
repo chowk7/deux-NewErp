@@ -318,7 +318,7 @@
         // ===================== 2단계: 매출표 카드 =====================
 
         /** 주문 1건 → 카드 HTML (순수 함수, 테스트용 노출) */
-        orderCardHtml(o, now = new Date()) {
+        orderCardHtml(o, now = new Date(), selected = null) {
             const U = window.Utils || {};
             const OC = window.OrderCancelModule;
             const fmt = (v) => (U.formatNumber ? U.formatNumber(v) : Number(v || 0).toLocaleString('ko-KR'));
@@ -347,8 +347,17 @@
                 `<span class="m-chip${o[key] ? ' done' : ''}">${label}${o[key] ? ' ✓' : ''}</span>`).join('');
             const asCount = Number(o.asCount) || 0;
             const product = [o.productName, o.optionName].filter(Boolean).map(escapeHtml).join(' · ');
+            // 첨부 (나석·공방 매입전표, 주문서, 영수증) — PC 표의 📎 링크와 같은 viewOrderImage
+            const imageTypes = window.OrderManagementModule?.IMAGE_TYPES || [];
+            const files = imageTypes.map(t => {
+                const arr = o.images?.[t.key];
+                const n = Array.isArray(arr) ? arr.length : (arr ? 1 : 0);
+                return n ? `<button type="button" class="btn btn-outline" data-action="viewOrderImage" data-id="${escapeHtml(o.id)}" data-type="${escapeHtml(t.key)}">📎 ${escapeHtml(t.label)}${n > 1 ? `(${n})` : ''}</button>` : '';
+            }).filter(Boolean).join('');
+            const checked = !!selected && selected.has(String(o.id));
             return `
-                <div class="m-card${overdue ? ' overdue' : ''}${canceled ? ' canceled' : ''}" data-id="${escapeHtml(o.id)}">
+                <div class="m-card${overdue ? ' overdue' : ''}${canceled ? ' canceled' : ''}${checked ? ' m-checked' : ''}" data-id="${escapeHtml(o.id)}">
+                    <label class="m-card-check"><input type="checkbox" class="m-order-cb" data-id="${escapeHtml(o.id)}"${checked ? ' checked' : ''}> 선택</label>
                     <div class="m-card-row">
                         <span class="m-card-name">${canceled && OC?.badgeHtml ? OC.badgeHtml(o) : ''}${escapeHtml(o.customerName || '-')}</span>
                         <span class="m-card-amt">${amount !== undefined && amount !== null && amount !== '' ? fmt(amount) : '-'}</span>
@@ -356,11 +365,13 @@
                     <div class="m-card-product">${product || '-'}</div>
                     <div class="m-card-meta">${meta}</div>
                     <div class="m-chips">${chips}</div>
+                    ${files ? `<div class="m-card-files">${files}</div>` : ''}
                     <div class="m-card-actions">
                         <button type="button" class="btn btn-primary" data-action="showOrderForm" data-id="${escapeHtml(o.id)}">수정</button>
                         <button type="button" class="btn btn-outline" data-action="openStatusForm" data-id="${escapeHtml(o.id)}">상태</button>
                         <button type="button" class="btn btn-outline" data-action="openAsHistory" data-id="${escapeHtml(o.id)}">A/S${asCount ? `(${asCount})` : ''}</button>
                         <button type="button" class="btn btn-outline m-card-cancel" data-action="openOrderCancel" data-id="${escapeHtml(o.id)}">${canceled ? '취소철회' : '구매취소'}</button>
+                        <button type="button" class="btn btn-outline m-card-del" data-action="deleteOrder" data-id="${escapeHtml(o.id)}">삭제</button>
                     </div>
                 </div>`;
         },
@@ -383,16 +394,30 @@
                 list.addEventListener('click', (e) => {
                     const btn = e.target.closest('[data-action]');
                     if (!btn) return;
+                    e.preventDefault();
                     const target = window.SalesManagementModule;
                     const action = btn.dataset.action;
-                    if (target && typeof target[action] === 'function') target[action](btn.dataset.id);
+                    if (target && typeof target[action] === 'function') target[action](btn.dataset.id, btn.dataset.type);
+                });
+                // 카드 선택 = 숨은 PC 표의 같은 행 체크 (서류 6종·일괄 삭제가 그 체크를 읽는다)
+                list.addEventListener('change', (e) => {
+                    const cb = e.target.closest('.m-order-cb');
+                    if (!cb) return;
+                    const rowCb = [...table.querySelectorAll('tbody .row-checkbox')].find(x => x.dataset.id === cb.dataset.id);
+                    cb.closest('.m-card')?.classList.toggle('m-checked', cb.checked);
+                    if (rowCb && rowCb.checked !== cb.checked) {
+                        rowCb.checked = cb.checked;
+                        rowCb.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
                 });
             }
             const orders = Array.isArray(mod.orders) ? mod.orders : [];
+            const selected = new Set([...table.querySelectorAll('tbody .row-checkbox:checked')].map(cb => String(cb.dataset.id)));
             const total = Array.isArray(mod.filteredOrders) ? mod.filteredOrders.length : orders.length;
             list.innerHTML = orders.length === 0
                 ? '<div class="m-card-empty">데이터가 없습니다.</div>'
-                : `<div class="m-card-count">${total.toLocaleString('ko-KR')}건</div>` + orders.map(o => this.orderCardHtml(o)).join('');
+                : `<div class="m-card-count">${total.toLocaleString('ko-KR')}건</div>` + orders.map(o => this.orderCardHtml(o, new Date(), selected)).join('');
+            this.queueFitScan();
         },
 
         // ===================== 3단계: 제조원가 수정 폼 =====================
@@ -542,6 +567,7 @@
             if (!headRow || !table.tBodies.length) return;
             const headers = [...headRow.cells].map(th => this.cleanHeader(th.textContent));
             const flags = this.keyColumnFlags(table.id, headers);
+            const selectable = !!this.SELECT_TABLES[table.id];
             table.classList.add('m-cardify');
             [...table.tBodies].forEach(tbody => {
                 [...tbody.rows].forEach(tr => {
@@ -552,8 +578,13 @@
                         const controls = td.querySelectorAll('button, a.btn');
                         const onlyCheckbox = td.querySelector('input[type="checkbox"].row-checkbox, input[type="checkbox"]:not(.status-checkbox)')
                             && td.textContent.trim() === '' && !controls.length;
-                        td.classList.remove('m-actions', 'm-minor', 'm-skip');
-                        if (onlyCheckbox && !label) { td.classList.add('m-skip'); return; }
+                        td.classList.remove('m-actions', 'm-minor', 'm-skip', 'm-select');
+                        if (onlyCheckbox && !label) {
+                            // 일괄 작업이 있는 표는 카드 맨 위에 선택 체크를 보인다. 그 밖의 표는 숨김
+                            td.classList.add(selectable ? 'm-select' : 'm-skip');
+                            if (selectable) tr.classList.toggle('m-checked', !!td.querySelector('input[type="checkbox"]')?.checked);
+                            return;
+                        }
                         if (label === '관리' || controls.length > 0) { td.classList.add('m-actions'); return; }
                         if (td.getAttribute('data-label') !== label) td.setAttribute('data-label', label);
                         if (!flags[i]) { td.classList.add('m-minor'); hasMinor = true; }
@@ -590,7 +621,7 @@
         isAvailable(btn) {
             if (!btn.isConnected || btn.disabled || btn.classList.contains('hidden')) return false;
             for (let el = btn.parentElement; el && !el.classList.contains('button-group'); el = el.parentElement) {
-                if (el.style.display === 'none' || el.classList.contains('hidden')) return false;
+                if (el.classList.contains('hidden') || getComputedStyle(el).display === 'none') return false;
             }
             return btn.style.display !== 'none';
         },
@@ -623,13 +654,228 @@
             if (!isMobile()) return;
             document.querySelectorAll('#dashboardPage .button-group').forEach(g => this.fitButtonGroup(g));
             document.querySelectorAll('#dashboardPage .content-section table, [data-modal] table.data-table').forEach(t => {
-                if (t.id === 'ordersTable') return; // 매출표는 전용 카드(renderOrderCards)
-                if (t.closest('[data-modal]') && t.querySelector('tbody input:not([type="checkbox"]), tbody select')) {
-                    t.classList.add('m-fit-inputs'); // 입력칸이 든 표는 폭에 맞춰 줄이기만
-                    return;
+                if (t.id !== 'ordersTable') { // 매출표는 전용 카드(renderOrderCards)
+                    if (t.closest('[data-modal]') && t.querySelector('tbody input:not([type="checkbox"]), tbody select')) {
+                        t.classList.add('m-fit-inputs'); // 입력칸이 든 표는 폭에 맞춰 줄이기만
+                        return;
+                    }
+                    this.cardifyTable(t);
                 }
-                this.cardifyTable(t);
+                if (this.SELECT_TABLES[t.id]) this.ensureSelectBar(t);
+                if (this.SORT_TABLES.includes(t.id)) this.ensureTools(t);
             });
+        },
+
+        // ===================== 2026-12-14: 선택 작업 바 · 필터/정렬 =====================
+
+        /** 일괄 작업이 있는 표 (카드 맨 위 체크 + 선택 작업 바) */
+        SELECT_TABLES: {
+            ordersTable: 1, productRatesTable: 1, customersTable: 1, newProductPricingTable: 1,
+            goldInventoryTable: 1, adminExpensesTable: 1, diamondRatesTable: 1, invReloadTable: 1
+        },
+        /** 모듈이 선택 상태를 따로 들고 있는 표 (페이지를 넘겨도 선택 유지) */
+        SELECT_COUNT: {
+            adminExpensesTable: () => window.AdminExpensesModule?.selectedIds?.size,
+            customersTable: () => window.CustomerManagementModule?.selectedIds?.size
+        },
+        /** 선택하면 나타나는 기존 일괄 버튼 (모듈이 만든 버튼을 그대로 누른다) */
+        BULK_BUTTON_ID: /^(bulk|print)|^(goldBulkDeleteBtn|addToProductRatesBtn|shippingDocOrderBtn|warrantyCardBtn|invoiceBtn)$/,
+        SORT_TABLES: ['ordersTable', 'manufacturingCostsTable', 'productRatesTable', 'newProductPricingTable',
+            'customersTable', 'adminExpensesTable', 'diamondRatesTable'],
+        FILTER_TABLES: ['ordersTable', 'manufacturingCostsTable'],
+
+        rowCheckboxes(table) {
+            if (table.id === 'ordersTable') return [...table.querySelectorAll('tbody .row-checkbox')];
+            return [...table.querySelectorAll('tbody td.m-select input[type="checkbox"]')];
+        },
+
+        bulkButtons(table) {
+            const section = table.closest('.content-section');
+            if (!section) return [];
+            return [...section.querySelectorAll('button')].filter(b => this.BULK_BUTTON_ID.test(b.id || '') && this.isAvailable(b));
+        },
+
+        ensureSelectBar(table) {
+            const inModal = !!table.closest('[data-modal]');
+            let wrap = table.previousElementSibling;
+            if (!wrap || !wrap.classList.contains('m-select-wrap')) {
+                // 필터/정렬 줄이 표 바로 앞에 있으면 그 뒤에 둔다
+                wrap = document.createElement('div');
+                wrap.className = 'm-select-wrap';
+                wrap.innerHTML = `<div class="m-select-bar${inModal ? ' m-inline' : ''}">
+                    <label><input type="checkbox" class="m-sel-all"> 전체선택</label>
+                    <span class="m-sel-count">선택 0건</span>
+                    <button type="button" class="btn btn-primary m-sel-actions">선택 작업</button></div>`;
+                table.parentNode.insertBefore(wrap, table);
+                wrap.querySelector('.m-sel-all').addEventListener('change', (e) => this.selectAll(table, e.target.checked));
+                wrap.querySelector('.m-sel-actions').addEventListener('click', () => this.openActionSheet(this.bulkButtons(table)));
+            }
+            this.updateSelectBar(table, wrap);
+        },
+
+        updateSelectBar(table, wrap) {
+            const cbs = this.rowCheckboxes(table);
+            const domChecked = cbs.filter(cb => cb.checked).length;
+            const getter = this.SELECT_COUNT[table.id];
+            const n = (getter && Number.isFinite(getter())) ? getter() : domChecked;
+            const bar = wrap.querySelector('.m-select-bar');
+            const text = `선택 ${n.toLocaleString('ko-KR')}건`;
+            const countEl = wrap.querySelector('.m-sel-count');
+            if (countEl.textContent !== text) countEl.textContent = text;
+            const all = wrap.querySelector('.m-sel-all');
+            all.checked = cbs.length > 0 && domChecked === cbs.length;
+            all.indeterminate = domChecked > 0 && domChecked < cbs.length;
+            const bulk = this.bulkButtons(table);
+            bar.classList.toggle('active', n > 0);
+            const act = wrap.querySelector('.m-sel-actions');
+            act.style.display = n > 0 && bulk.length ? '' : 'none';
+            // 원래 일괄 버튼은 바의 '선택 작업'으로 쓴다 (화면 버튼 줄에서는 숨김)
+            const section = table.closest('.content-section');
+            if (section) section.querySelectorAll('.button-group button').forEach(b => {
+                if (this.BULK_BUTTON_ID.test(b.id || '')) b.classList.add('m-bulk-src');
+            });
+            cbs.forEach(cb => cb.closest('tr')?.classList.toggle('m-checked', cb.checked));
+            if (table.id === 'ordersTable') {
+                document.querySelectorAll('#ordersCardList .m-order-cb').forEach(c => {
+                    const row = cbs.find(x => x.dataset.id === c.dataset.id);
+                    if (row && c.checked !== row.checked) c.checked = row.checked;
+                    c.closest('.m-card')?.classList.toggle('m-checked', c.checked);
+                });
+            }
+        },
+
+        /** 전체선택: PC 머리글 체크와 같은 동작(모듈 처리 그대로). 머리글 처리 뒤 버튼 갱신을 위해 행 change 를 한 번 더 보낸다 */
+        selectAll(table, value) {
+            const header = table.tHead?.querySelector('input[type="checkbox"]');
+            if (header) {
+                header.checked = value;
+                header.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            const cbs = this.rowCheckboxes(table);
+            let sent = false;
+            cbs.forEach(cb => {
+                if (cb.checked !== value) {
+                    cb.checked = value;
+                    cb.dispatchEvent(new Event('change', { bubbles: true }));
+                    sent = true;
+                }
+            });
+            if (!sent && cbs[0]) cbs[0].dispatchEvent(new Event('change', { bubbles: true }));
+            this.queueFitScan();
+        },
+
+        sortHeaders(table) {
+            return [...(table.tHead?.querySelectorAll('th[data-column], th[data-sort-key]') || [])];
+        },
+
+        sortKey(th) { return th.dataset.column || th.dataset.sortKey; },
+
+        sortDirOf(th) {
+            const t = th.textContent || '';
+            if (t.includes('▲')) return 'asc';
+            if (t.includes('▼')) return 'desc';
+            return '';
+        },
+
+        ensureTools(table) {
+            const anchor = (table.previousElementSibling && table.previousElementSibling.classList.contains('m-select-wrap'))
+                ? table.previousElementSibling : table;
+            let tools = anchor.previousElementSibling;
+            if (!tools || !tools.classList.contains('m-tools')) {
+                tools = document.createElement('div');
+                tools.className = 'm-tools';
+                tools.innerHTML = `<select class="m-sort" aria-label="정렬"></select>`
+                    + (this.FILTER_TABLES.includes(table.id)
+                        ? `<button type="button" class="btn btn-outline m-filter-toggle">필터</button><div class="m-filter-panel"></div>` : '');
+                anchor.parentNode.insertBefore(tools, anchor);
+                tools.querySelector('.m-sort').addEventListener('change', (e) => this.applySort(table, e.target.value));
+                tools.querySelector('.m-filter-toggle')?.addEventListener('click', () => {
+                    tools.querySelector('.m-filter-panel').classList.toggle('open');
+                });
+            }
+            // 정렬 선택 상자
+            const ths = this.sortHeaders(table);
+            const labels = ths.map(th => [this.sortKey(th), this.cleanHeader(th.textContent)]);
+            const sig = JSON.stringify(labels);
+            const sel = tools.querySelector('.m-sort');
+            if (sel.dataset.sig !== sig) {
+                sel.dataset.sig = sig;
+                sel.innerHTML = '<option value="">정렬 선택</option>' + labels.map(([k, l]) =>
+                    `<option value="${escapeHtml(k)}|asc">${escapeHtml(l)} ▲ 오름차순</option><option value="${escapeHtml(k)}|desc">${escapeHtml(l)} ▼ 내림차순</option>`).join('');
+            }
+            const active = ths.find(th => this.sortDirOf(th));
+            const want = active ? `${this.sortKey(active)}|${this.sortDirOf(active)}` : '';
+            if (document.activeElement !== sel && sel.value !== want) sel.value = want;
+            if (this.FILTER_TABLES.includes(table.id)) this.syncFilterPanel(table, tools);
+        },
+
+        applySort(table, value) {
+            if (!value) return;
+            const [key, dir] = value.split('|');
+            const find = () => this.sortHeaders(table).find(th => this.sortKey(th) === key);
+            const th = find();
+            if (!th) return;
+            th.click();
+            // 머리글 클릭은 방향을 번갈아 바꾸므로, 원하는 방향이 아니면 한 번 더
+            setTimeout(() => {
+                const again = find();
+                if (again && this.sortDirOf(again) && this.sortDirOf(again) !== dir) again.click();
+                this.queueFitScan();
+            }, 0);
+        },
+
+        filterInputs(table) {
+            return [...(table.tHead?.querySelectorAll('[data-filter-column]') || [])];
+        },
+
+        syncFilterPanel(table, tools) {
+            const panel = tools.querySelector('.m-filter-panel');
+            const toggle = tools.querySelector('.m-filter-toggle');
+            if (!panel) return;
+            const reals = this.filterInputs(table);
+            const headerOf = (key) => {
+                const th = this.sortHeaders(table).find(h => this.sortKey(h) === key);
+                return th ? this.cleanHeader(th.textContent) : key;
+            };
+            const sig = JSON.stringify(reals.map(r => [r.dataset.filterColumn, r.tagName, headerOf(r.dataset.filterColumn),
+                r.tagName === 'SELECT' ? [...r.options].map(o => o.value) : (r.list ? r.list.options.length : 0)]));
+            if (panel.dataset.sig !== sig) {
+                panel.dataset.sig = sig;
+                panel.innerHTML = reals.map((r, i) => {
+                    const key = r.dataset.filterColumn;
+                    const label = escapeHtml(headerOf(key));
+                    if (r.tagName === 'SELECT') {
+                        return `<label>${label}<select data-m-filter="${escapeHtml(key)}">${[...r.options].map(o => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.textContent)}</option>`).join('')}</select></label>`;
+                    }
+                    const opts = r.list ? [...r.list.options].map(o => `<option value="${escapeHtml(o.value)}"></option>`).join('') : '';
+                    const listId = `mFilterList_${table.id}_${i}`;
+                    return `<label>${label}<input type="text" data-m-filter="${escapeHtml(key)}" ${opts ? `list="${listId}"` : ''} placeholder="${escapeHtml(r.placeholder || '필터')}" autocomplete="off">${opts ? `<datalist id="${listId}">${opts}</datalist>` : ''}</label>`;
+                }).join('') + '<button type="button" class="btn btn-outline m-filter-reset">필터 초기화</button>';
+                const push = (el) => {
+                    const real = this.filterInputs(table).find(r => r.dataset.filterColumn === el.dataset.mFilter);
+                    if (!real || real.value === el.value) return;
+                    real.value = el.value;
+                    real.dispatchEvent(new Event(real.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+                };
+                panel.querySelectorAll('[data-m-filter]').forEach(el => {
+                    el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', (e) => { if (!e.isComposing) push(el); });
+                    el.addEventListener('compositionend', () => push(el));
+                    el.addEventListener('change', () => push(el));
+                });
+                panel.querySelector('.m-filter-reset').addEventListener('click', () => {
+                    panel.querySelectorAll('[data-m-filter]').forEach(el => { el.value = ''; push(el); });
+                });
+            }
+            // 값 맞추기 (입력 중인 칸은 그대로)
+            let active = 0;
+            panel.querySelectorAll('[data-m-filter]').forEach(el => {
+                const real = reals.find(r => r.dataset.filterColumn === el.dataset.mFilter);
+                const v = real ? real.value : '';
+                if (v) active++;
+                if (document.activeElement !== el && el.value !== v) el.value = v;
+            });
+            const label = active ? `필터 (${active})` : '필터';
+            if (toggle && toggle.textContent !== label) toggle.textContent = label;
         },
 
         queueFitScan() {
@@ -644,6 +890,10 @@
                 const observer = new MutationObserver(() => { if (isMobile()) this.queueFitScan(); });
                 observer.observe(document.body, { childList: true, subtree: true });
             }
+            // 체크가 바뀌면 선택 작업 바를 다시 계산 (모듈 처리 뒤)
+            document.addEventListener('change', (e) => {
+                if (isMobile() && e.target && e.target.type === 'checkbox') this.queueFitScan();
+            }, true);
             // 카드 탭하면 상세 펼치기 (버튼·입력칸·링크를 누른 경우는 제외)
             document.addEventListener('click', (e) => {
                 if (!isMobile()) return;

@@ -16,7 +16,11 @@ window.CustomerManagementModule = {
 
     customers: [],
     customerRequired: [],
-    pageSize: 100,
+    // 페이지 나눔 (2026-12-14, 매출표와 같이 50행). 선택은 페이지를 넘겨도 유지, 전체선택 = 검색 결과 전체 (기존 PC 동작)
+    pageSize: 50,
+    currentPage: 1,
+    selectedIds: new Set(),
+    _loadSeq: 0,
     sortState: { column: null, direction: 'asc' },
     searchQuery: '',
 
@@ -60,12 +64,16 @@ window.CustomerManagementModule = {
 
     async loadCustomers() {
         try {
-            this.customerRequired = await window.Utils.getRequiredFields('customers');
+            // 필수항목 설정과 고객 목록을 동시에 읽는다 (2026-12-14, 순차 → 병렬)
+            const [required, snap] = await Promise.all([
+                window.Utils.getRequiredFields('customers'),
+                window.firebaseDb
+                    .collection('sales').doc('customers').collection('items')
+                    .orderBy('createdAt', 'desc').get()
+            ]);
+            this.customerRequired = required;
             console.log('✓ Customer required fields loaded:', this.customerRequired);
-
-            const snap = await window.firebaseDb
-                .collection('sales').doc('customers').collection('items')
-                .orderBy('createdAt', 'desc').get();
+            this._loadSeq++;
 
             console.log('✓ Firebase query succeeded, documents:', snap.docs.length);
             this.customers = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -189,14 +197,27 @@ window.CustomerManagementModule = {
         this.FIELDS.forEach(f => fieldMap[f.key] = f);
 
         const filtered = this._filteredCustomers();
+        this._filtered = filtered;
+        // 다시 불러오기·검색·정렬이 바뀌면 기존처럼 선택을 풀고 첫 페이지로 (페이지 이동만이면 유지)
+        const viewKey = [this._loadSeq, this.searchQuery || '', this.sortState.column, this.sortState.direction, filtered.length].join('|');
+        if (viewKey !== this._viewKey) {
+            this._viewKey = viewKey;
+            this.selectedIds = new Set();
+            this.currentPage = 1;
+        }
 
         if (filtered.length === 0) {
             const msg = this.searchQuery ? '검색 결과가 없습니다.' : '데이터가 없습니다.';
             tbody.innerHTML = `<tr><td colspan="${displayFieldKeys.length + 2}" style="text-align:center">${msg}</td></tr>`;
+            this.renderPagination();
+            this.updateBulkDeleteBtn();
             return;
         }
 
-        tbody.innerHTML = filtered.map(c => {
+        const totalPages = Math.max(1, Math.ceil(filtered.length / this.pageSize));
+        if (this.currentPage > totalPages) this.currentPage = totalPages;
+        const pageStart = (this.currentPage - 1) * this.pageSize;
+        tbody.innerHTML = filtered.slice(pageStart, pageStart + this.pageSize).map(c => {
             const cells = displayFieldKeys.map(key => {
                 const field = fieldMap[key];
                 if (!field) return '<td>-</td>';
@@ -218,11 +239,13 @@ window.CustomerManagementModule = {
 
             return `
                 <tr data-id="${c.id}">
-                    <td style="text-align:center;"><input type="checkbox" class="row-checkbox" data-id="${c.id}"></td>
+                    <td style="text-align:center;"><input type="checkbox" class="row-checkbox" data-id="${c.id}" ${this.selectedIds.has(c.id) ? 'checked' : ''}></td>
                     ${cells}
                     <td>
                         <button class="btn btn-sm btn-primary"
                             data-action="showForm" data-id="${c.id}">수정</button>
+                        <button type="button" class="btn btn-sm btn-danger m-only-btn"
+                            data-action="delete" data-id="${c.id}">삭제</button>
                     </td>
                 </tr>`;
         }).join('');
@@ -303,6 +326,9 @@ window.CustomerManagementModule = {
             const headerCheckbox = table.querySelector('thead .header-checkbox');
             if (headerCheckbox) {
                 this._headerCheckboxHandler = (e) => {
+                    // 전체선택 = 검색 결과 전체 (페이지 나눔 전과 같은 범위)
+                    if (e.target.checked) (this._filtered || []).forEach(c => this.selectedIds.add(c.id));
+                    else this.selectedIds.clear();
                     const allCheckboxes = table.querySelectorAll('tbody .row-checkbox');
                     allCheckboxes.forEach(cb => cb.checked = e.target.checked);
                     this.updateBulkDeleteBtn();
@@ -319,18 +345,35 @@ window.CustomerManagementModule = {
             }
 
             const checkboxes = table.querySelectorAll('tbody .row-checkbox');
-            this._rowCheckboxHandler = () => this.updateBulkDeleteBtn();
+            this._rowCheckboxHandler = (e) => {
+                const cb = e.target;
+                if (cb.checked) this.selectedIds.add(cb.dataset.id);
+                else this.selectedIds.delete(cb.dataset.id);
+                this.updateBulkDeleteBtn();
+            };
             checkboxes.forEach(cb => {
                 cb.addEventListener('change', this._rowCheckboxHandler);
             });
         }
 
+        this.renderPagination();
         this.updateBulkDeleteBtn();
+    },
+
+    renderPagination() {
+        const box = document.getElementById('customersPagination');
+        if (!box || !window.ErpPager) return;
+        window.ErpPager.render(box, {
+            page: this.currentPage, pageSize: this.pageSize, total: (this._filtered || []).length,
+            onChange: (page, size) => { this.currentPage = page; this.pageSize = size; this.renderTable(); }
+        });
     },
 
     updateBulkDeleteBtn() {
         const table = document.querySelector('#customersTable');
-        const checkedCount = table?.querySelectorAll('tbody .row-checkbox:checked').length || 0;
+        const checkedCount = this.selectedIds.size;
+        const headerCb = table?.querySelector('thead .header-checkbox');
+        if (headerCb) headerCb.checked = checkedCount > 0 && checkedCount === (this._filtered || []).length;
         let bulkDeleteBtn = document.getElementById('bulkDeleteCustomerBtn');
 
         if (checkedCount > 0) {
@@ -350,9 +393,7 @@ window.CustomerManagementModule = {
     },
 
     async bulkDelete() {
-        const table = document.querySelector('#customersTable');
-        const checkedIds = Array.from(table.querySelectorAll('tbody .row-checkbox:checked'))
-            .map(cb => cb.dataset.id);
+        const checkedIds = [...this.selectedIds].filter(Boolean);
 
         if (checkedIds.length === 0) return;
         if (!(await window.Utils.confirm(`${checkedIds.length}개 고객을 삭제하시겠습니까?`))) return;
