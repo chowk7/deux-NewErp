@@ -696,3 +696,6 @@ html.is-mobile table.m-cardify tr.pl-total-row td:first-child {
     font-weight: 800;
     color: var(--primary-color);
 }
+
+/* 신제품가격산정 카드: 체크박스 칸이 숨겨지므로 카드마다 "제품가격표에 추가" 버튼을 보인다 */
+html.is-mobile #newProductPricingTbody .np-copy-rates-btn { display: inline-block; }

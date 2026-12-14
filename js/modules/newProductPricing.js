@@ -383,6 +383,7 @@ window.NewProductPricingModule = {
                 ${displayFields.map(f => `<td>${this._formatCell(f, p[f.key])}</td>`).join('')}
                 <td>
                     <button class="btn btn-sm btn-primary" data-action="editItem" data-id="${p.id}">수정</button>
+                    <button type="button" class="btn btn-sm btn-secondary np-copy-rates-btn" data-action="copyToRates" data-id="${p.id}">📿 제품가격표에 추가</button>
                 </td>
             </tr>`).join('');
 
@@ -395,6 +396,7 @@ window.NewProductPricingModule = {
             const id = btn.dataset.id;
             if (action === 'editItem') this.editItem(id);
             if (action === 'deleteItem') this.deleteItem(id);
+            if (action === 'copyToRates') this.copySingleToProductRates(id, btn);
         };
         tbody.addEventListener('click', this._tbodyHandler);
 
@@ -450,24 +452,83 @@ window.NewProductPricingModule = {
         for (const id of checkedIds) {
             const item = this.products.find(p => p.id === id);
             if (!item) continue;
-            const { id: _id, ...docData } = item;
-            await col.add({
-                ...docData,
-                // 제품가격표로 처음 복사할 때는 자동 백화점가를 수동가의 초기값으로
-                // 저장한다. 참조 제품에 수동가가 있으면 그 값은 보존한다.
-                deptPriceManual: parseFloat(docData.deptPriceManual) > 0
-                    ? docData.deptPriceManual
-                    : (docData.deptPrice || 0),
-                deptPriceManual18k: parseFloat(docData.deptPriceManual18k) > 0
-                    ? docData.deptPriceManual18k
-                    : (docData.deptPrice18k || 0),
-                createdAt: new Date(),
-                updatedAt: new Date()
-            });
+            await col.add(this._toProductRatesDoc(item));
         }
         window.Utils.showNotification(`${checkedIds.length}개 항목이 제품가격표에 추가되었습니다.`, 'success');
         if (window.ProductRatesModule?.products !== undefined) {
             window.ProductRatesModule.load();
+        }
+    },
+
+    /** 신제품 항목 → 제품가격표(prices/productRates/items) 저장용 문서 (PC 일괄 추가·모바일 1건 추가 공용) */
+    _toProductRatesDoc(item) {
+        const { id: _id, ...docData } = item;
+        return {
+            ...docData,
+            // 제품가격표로 처음 복사할 때는 자동 백화점가를 수동가의 초기값으로
+            // 저장한다. 참조 제품에 수동가가 있으면 그 값은 보존한다.
+            deptPriceManual: parseFloat(docData.deptPriceManual) > 0
+                ? docData.deptPriceManual
+                : (docData.deptPrice || 0),
+            deptPriceManual18k: parseFloat(docData.deptPriceManual18k) > 0
+                ? docData.deptPriceManual18k
+                : (docData.deptPrice18k || 0),
+            createdAt: new Date(),
+            updatedAt: new Date()
+        };
+    },
+
+    _escapeHtml(v) {
+        return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    },
+
+    /** 같은 상품코드(없으면 상품명)가 제품가격표에 이미 있는지 조회 → 일치 건수 */
+    async _countExistingProductRates(item) {
+        const col = window.firebaseDb.collection('prices').doc('productRates').collection('items');
+        const code = String(item.productCode || '').trim();
+        const name = String(item.productName || '').trim();
+        if (code) return (await col.where('productCode', '==', code).limit(5).get()).size;
+        if (name) return (await col.where('productName', '==', name).limit(5).get()).size;
+        return 0;
+    },
+
+    /** 모바일 카드의 "제품가격표에 추가" — 1건 복사 (중복이면 경고 후 한 번 더 확인) */
+    async copySingleToProductRates(id, btn) {
+        const item = this.products.find(p => p.id === id);
+        if (!item) return;
+        if (this._copyingIds?.has(id)) return;
+        this._copyingIds = this._copyingIds || new Set();
+        this._copyingIds.add(id);
+        if (btn) btn.disabled = true;
+        try {
+            const label = this._escapeHtml(
+                [item.productName, item.productCode ? `(${item.productCode})` : ''].filter(Boolean).join(' ') || '이 항목'
+            );
+            if (!(await window.Utils.confirm(`${label}<br>제품가격표에 추가하시겠습니까?`, '추가'))) return;
+
+            let existing = 0;
+            try {
+                existing = await this._countExistingProductRates(item);
+            } catch (err) {
+                console.warn('제품가격표 중복 확인 실패:', err);
+                if (!(await window.Utils.confirm('제품가격표 중복 여부를 확인하지 못했습니다.<br>그래도 추가하시겠습니까?', '추가'))) return;
+            }
+            if (existing > 0) {
+                const key = item.productCode ? `상품코드 ${this._escapeHtml(item.productCode)}` : `상품명 ${this._escapeHtml(item.productName)}`;
+                if (!(await window.Utils.confirm(`⚠️ ${key} 제품이 제품가격표에 이미 ${existing}건 있습니다.<br>중복으로 한 건 더 추가하시겠습니까?`, '중복 추가'))) return;
+            }
+
+            await window.firebaseDb.collection('prices').doc('productRates')
+                .collection('items').add(this._toProductRatesDoc(item));
+            window.Utils.showNotification('제품가격표에 추가되었습니다.', 'success');
+            if (window.ProductRatesModule?.products !== undefined) {
+                window.ProductRatesModule.load();
+            }
+        } catch (err) {
+            window.Utils.showNotification('제품가격표 추가 실패: ' + err.message, 'error');
+        } finally {
+            this._copyingIds.delete(id);
+            if (btn) btn.disabled = false;
         }
     },
 

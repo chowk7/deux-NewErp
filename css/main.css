@@ -774,3 +774,6 @@ th.resizable .col-resize-handle.dragging {
 #plChannelTable thead th {
     white-space: nowrap;
 }
+
+/* 신제품가격산정: 카드별 "제품가격표에 추가" 버튼은 모바일 전용 (PC는 체크박스 + 상단 일괄 버튼) */
+#newProductPricingTbody .np-copy-rates-btn { display: none; }
