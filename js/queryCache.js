@@ -53,35 +53,50 @@
         return null;
     }
 
+    const FIRST_WAIT_MS = 6000; // 첫 서버 결과를 이 시간 안에 못 받으면 원래 서버 읽기로 (무한 대기 방지)
+
+    function drop(entry) {
+        const i = entries.indexOf(entry);
+        if (i >= 0) entries.splice(i, 1);
+        if (entry.reject) { entry.reject(new Error('evicted')); entry.resolve = entry.reject = null; }
+        try { entry.unsub && entry.unsub(); } catch (e) { /* noop */ }
+    }
+
     function evict() {
         while (entries.length > MAX_QUERIES) {
             entries.sort((a, b) => a.lastUsed - b.lastUsed);
-            const old = entries.shift();
-            try { old.unsub && old.unsub(); } catch (e) { /* noop */ }
+            drop(entries[0]);
         }
     }
 
     function subscribe(entry, target) {
+        // includeMetadataChanges: true — 메모리 캐시 결과(fromCache) 뒤에 데이터 변화 없이 "서버 확인"만 오는 경우에도
+        // 이벤트를 받아야 첫 조회가 끝난다 (false 이면 그 이벤트가 오지 않아 '불러오는 중'에서 멈춤, 2026-12-14 장애)
         entry.unsub = target.onSnapshot(
-            { includeMetadataChanges: false },
+            { includeMetadataChanges: true },
             snap => {
-                // 서버 기준 결과만 쓴다 (메모리에만 있는 일부 결과로 빈 목록을 돌려주지 않도록)
-                if (snap.metadata && snap.metadata.fromCache) return;
+                if (snap.metadata && snap.metadata.fromCache) {
+                    // 연결 끊김·재연결 중: 최신이 아닐 수 있다 → 다음 조회는 서버에서
+                    entry.ready = false;
+                    return;
+                }
                 entry.snap = snap; entry.ready = true;
                 if (entry.resolve) { entry.resolve(snap); entry.resolve = entry.reject = null; }
             },
             err => {
                 console.warn('[QueryCache] 구독 오류, 서버 직접 읽기로 전환:', entry.path, err && err.message);
                 entry.ready = false; entry.snap = null;
-                if (entry.reject) { entry.reject(err); entry.resolve = entry.reject = null; }
-                const i = entries.indexOf(entry); if (i >= 0) entries.splice(i, 1);
+                drop(entry);
             });
     }
 
     // 첫 조회: 구독을 걸고 그 첫 서버 결과를 돌려준다 (get 과 구독이 같은 문서를 두 번 읽지 않도록).
-    // 구독이 실패하면 원래 get 으로 읽는다.
+    // 구독이 실패하거나 FIRST_WAIT_MS 안에 서버 결과가 없으면 원래 get 으로 읽는다.
     function firstSnap(entry, target, fallback) {
         entry.first = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject; });
+        setTimeout(() => {
+            if (entry.reject) drop(entry); // 시간 초과: 구독 해제 후 원래 서버 읽기 (다음 조회는 새로 시작)
+        }, FIRST_WAIT_MS);
         entries.push(entry);
         subscribe(entry, target);
         evict();
@@ -94,7 +109,8 @@
         let entry = entries.find(e => e.query && e.path === path && e.query.isEqual(this));
         if (entry && entry.ready && entry.snap) { entry.lastUsed = Date.now(); stats.hit++; return entry.snap; }
         stats.miss++;
-        if (entry && entry.first) return entry.first.catch(() => origQueryGet.call(this));
+        if (entry && entry.snap) { entry.lastUsed = Date.now(); return origQueryGet.call(this); } // 최신 아님: 서버에서
+        if (entry && entry.resolve) return entry.first.catch(() => origQueryGet.call(this)); // 첫 결과 대기 중
         entry = { query: this, path, snap: null, ready: false, lastUsed: Date.now() };
         return firstSnap(entry, this, () => origQueryGet.call(this));
     };
@@ -105,7 +121,8 @@
         let entry = entries.find(e => !e.query && e.path === path);
         if (entry && entry.ready && entry.snap) { entry.lastUsed = Date.now(); stats.hit++; return entry.snap; }
         stats.miss++;
-        if (entry && entry.first) return entry.first.catch(() => origDocGet.call(this));
+        if (entry && entry.snap) { entry.lastUsed = Date.now(); return origDocGet.call(this); }
+        if (entry && entry.resolve) return entry.first.catch(() => origDocGet.call(this));
         entry = { query: null, path, snap: null, ready: false, lastUsed: Date.now() };
         return firstSnap(entry, this, () => origDocGet.call(this));
     };
