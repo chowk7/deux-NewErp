@@ -770,3 +770,40 @@ html.is-mobile [data-modal] .m-select-wrap { min-height: 0; }
 /* 매출표 카드 버튼 5개 (수정·상태·A/S·구매취소·삭제) */
 html.is-mobile .m-card-actions { grid-template-columns: repeat(5, 1fr); }
 html.is-mobile .m-card-actions .btn { font-size: 0.85rem; }
+
+/* ===== 페이지 넘김 막대: 한 화면 폭 안에 (2026-12-14 CFO) =====
+ * 매출표·제조원가·주문관리(#...Pagination)와 공통 페이저(.erp-pager)가 PC용 한 줄 배치라 휴대폰에서 옆으로 넘쳤다.
+ * 줄바꿈 허용 + "페이지당 행" 한 줄 고정 + 번호 버튼 크기 축소, 가운데 정렬.
+ */
+html.is-mobile #ordersPagination > div,
+html.is-mobile #manufacturingCostsPagination > div,
+html.is-mobile #orderManagementPagination > div,
+html.is-mobile .erp-pager {
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    gap: 10px !important;
+    padding: 12px 8px !important;
+}
+html.is-mobile #ordersPagination > div > div,
+html.is-mobile #manufacturingCostsPagination > div > div,
+html.is-mobile #orderManagementPagination > div > div,
+html.is-mobile .erp-pager > div {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px !important;
+    max-width: 100%;
+}
+html.is-mobile #ordersPagination label,
+html.is-mobile #manufacturingCostsPagination label,
+html.is-mobile #orderManagementPagination label,
+html.is-mobile .erp-pager label {
+    white-space: nowrap;
+}
+html.is-mobile #ordersPagination .btn,
+html.is-mobile #manufacturingCostsPagination .btn,
+html.is-mobile #orderManagementPagination .btn,
+html.is-mobile .erp-pager .btn {
+    min-width: 40px !important;
+    padding: 8px 10px !important;
+    white-space: nowrap;
+}
