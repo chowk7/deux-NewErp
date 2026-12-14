@@ -12,6 +12,7 @@ const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
 const { Storage } = require('@google-cloud/storage');
+const { createAssetVersioner } = require('./assetVersion');
 require('dotenv').config();
 
 // Firebase Admin 초기화
@@ -81,18 +82,18 @@ const frontendJsCandidates = [
     path.join(__dirname, '..', 'js'),
 ].filter(dir => fs.existsSync(dir));
 
-const noCacheStaticOptions = {
-    etag: false,
-    lastModified: false,
-    setHeaders(res) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-        res.setHeader('Pragma', 'no-cache');
-        res.setHeader('Expires', '0');
-    }
-};
+// 정적 파일 캐시 (api/assetVersion.js)
+// - index.html 이 부르는 /js·/css 주소에 내용 해시(?v=)를 붙이고, 그 주소는 1년 immutable 캐시
+// - 해시 없는 주소(동적 로딩 등)와 HTML 은 no-cache + ETag (매번 확인, 바뀌지 않았으면 304)
+// - 예전에는 no-store 로 앱(WebView)을 열 때마다 js·css 39개(약 3MB)를 다시 받았다
+const assets = createAssetVersioner([
+    ...frontendCssCandidates.map(dir => ({ prefix: '/css', dir })),
+    ...frontendJsCandidates.map(dir => ({ prefix: '/js', dir })),
+]);
+console.log('Asset versions:', assets.stats());
 
-frontendCssCandidates.forEach(dir => app.use('/css', express.static(dir, noCacheStaticOptions)));
-frontendJsCandidates.forEach(dir => app.use('/js', express.static(dir, noCacheStaticOptions)));
+frontendCssCandidates.forEach(dir => app.use('/css', express.static(dir, assets.staticOptions())));
+frontendJsCandidates.forEach(dir => app.use('/js', express.static(dir, assets.staticOptions())));
 
 // Firestore 인스턴스
 const db = admin.firestore();
@@ -152,21 +153,10 @@ app.get('/api/firebase-config', (req, res) => {
     });
 });
 
-// SPA 루트 - index.html 서빙
-app.get('/', (req, res) => {
-    const indexPath = frontendRootCandidates
-        .map(dir => path.join(dir, 'index.html'))
-        .find(file => fs.existsSync(file));
-
-    if (!indexPath) {
-        return res.status(500).json({ error: 'Frontend index.html not found' });
-    }
-
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-    res.sendFile(indexPath);
-});
+// SPA 루트 - index.html 서빙 (정적 파일 주소에 버전 해시를 붙여서, 항상 최신 확인)
+app.get('/', assets.htmlHandler(() => frontendRootCandidates
+    .map(dir => path.join(dir, 'index.html'))
+    .find(file => fs.existsSync(file))));
 
 // ===== API 라우트 =====
 
