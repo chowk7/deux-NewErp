@@ -8,6 +8,21 @@
 
     function render(container, { page, pageSize, total, onChange }) {
         if (!container) return;
+        // 휴대폰: 페이지 넘김 대신 처음 10건 + [더 보기] (2026-12-18). 데이터 조회·검색·합계는 모듈 그대로(전체 기준).
+        const MP = window.MobilePaging;
+        if (MP && MP.active()) {
+            if (container.dataset.mMore !== '1') {
+                container.dataset.mMore = '1';
+                if (pageSize !== MP.SIZE || page !== 1) { onChange(1, MP.SIZE); return; }
+            }
+            const shown = Math.min(page * pageSize, total);
+            MP.renderMore(container, {
+                shown, total, hasMore: shown < total,
+                onMore: () => onChange(1, shown + MP.SIZE)
+            });
+            return;
+        }
+        delete container.dataset.mMore;
         const totalPages = Math.max(1, Math.ceil(total / pageSize));
         const current = Math.min(Math.max(1, page), totalPages);
         if (total <= SIZES[0] && pageSize >= total) { container.innerHTML = ''; return; }

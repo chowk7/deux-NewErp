@@ -91,6 +91,12 @@ window.SalesManagementModule = {
     showUndeliveredOnly: false,
     cancelFilter: 'all', // 'all' 전체 | 'active' 정상 주문만 | 'canceled' 구매취소 내역
     orderSortState: { column: 'orderDate', direction: 'desc' },
+    // 휴대폰 10건씩 (2026-12-18): partialOrders=true 이면 allOrders 에 주문일 최신순 앞부분만 있다 (js/mobilePaging.js)
+    partialOrders: false,
+    ordersCursor: null,
+    ordersHasMore: false,
+    ordersFullLoading: null,
+    mobileShown: 0,
     PURCHASE_PATH_DETAIL_OPTIONS: {
         온라인: ['공식 온라인 스토어', '신세계V', 'SSG', '더현대닷컴'],
         오프라인: ['현대백화점 압구정본점', '현대백화점 무역점', '현대백화점 킨텍스점', '현대백화점 목동점']
@@ -909,7 +915,72 @@ window.SalesManagementModule = {
         return Array.from(years).sort((a, b) => b - a);
     },
 
+    // 기본 보기(검색·필터·연도·구매취소 보기 없음, 주문일 최신순)인지 — 휴대폰 10건씩 조회는 이때만 쓴다
+    isDefaultOrderView() {
+        const hasColumnFilter = Object.values(this.columnFilters || {}).some(v => String(v || '').trim() !== '');
+        const sort = this.orderSortState || {};
+        return this.selectedYear === 'all' && !this.showUndeliveredOnly && this.cancelFilter === 'all'
+            && !this.searchQuery && !hasColumnFilter && sort.column === 'orderDate' && sort.direction === 'desc';
+    },
+
+    ordersCollection() {
+        return window.firebaseDb.collection('sales').doc('orders').collection('items');
+    },
+
+    toOrderRows(docs) {
+        return this.normalizeOrderDisplayFields(this.attachExpectedProfit(docs.map(d => ({ id: d.id, ...d.data() }))));
+    },
+
+    async fetchAllOrders(waitFor = null) {
+        // waitFor: 제품가격표 읽기 등 — 주문과 동시에 읽고, 예상이익 계산은 둘 다 받은 뒤
+        const [snap] = await Promise.all([this.ordersCollection().orderBy('createdAt', 'desc').get(), waitFor]);
+        this.allOrders = this.toOrderRows(snap.docs);
+        this.partialOrders = false;
+        this.ordersCursor = null;
+        this.ordersHasMore = false;
+    },
+
+    // 10건씩 모드에서 검색·필터·정렬을 쓰면 전체를 한 번 받아 기존 방식으로 다시 계산한다
+    requestFullOrders() {
+        if (!this.partialOrders) return Promise.resolve();
+        if (!this.ordersFullLoading) {
+            this.ordersFullLoading = this.fetchAllOrders()
+                .then(() => { this.ordersFullLoading = null; this.applyOrderColumnFiltersNow(); })
+                .catch((error) => {
+                    this.ordersFullLoading = null;
+                    console.error('[SalesManagement] 전체 주문 조회 실패:', error);
+                    window.Utils.showNotification('매출표 전체 조회 실패', 'error');
+                });
+            this.renderPagination();
+        }
+        return this.ordersFullLoading;
+    },
+
+    // [더 보기]: 10건 더. 10건씩 모드면 서버에서 다음 10건(커서)을 받는다
+    async loadMoreOrders() {
+        const MP = window.MobilePaging;
+        const want = (this.orders || []).length + MP.SIZE;
+        try {
+            while (this.partialOrders && this.isDefaultOrderView() && this.ordersHasMore && this.filteredOrders.length < want) {
+                const pg = await MP.fetchPage(this.ordersCollection().orderBy('orderDate', 'desc'), this.ordersCursor);
+                const seen = new Set(this.allOrders.map(o => o.id));
+                const added = this.toOrderRows(pg.docs).filter(o => !seen.has(o.id));
+                this.allOrders = this.allOrders.concat(added);
+                this.ordersCursor = pg.last;
+                this.ordersHasMore = pg.hasMore && added.length > 0; // 새 문서가 없으면 멈춤(무한 반복 방지)
+                this.applyOrderFilters();
+                this.filteredOrders = this.getSortedOrders(this.filteredOrders);
+            }
+        } catch (error) {
+            console.error('[SalesManagement] 다음 10건 조회 실패:', error);
+            window.Utils.showNotification('다음 주문 불러오기 실패', 'error');
+        }
+        this.mobileShown = want;
+        await this.loadOrders(1);
+    },
+
     applyOrderFilters() {
+        if (this.partialOrders && !this.isDefaultOrderView()) this.requestFullOrders();
         let data = this.allOrders;
         if (this.selectedYear !== 'all') {
             data = data.filter(o => {
@@ -1020,7 +1091,8 @@ window.SalesManagementModule = {
         const hasColumnFilter = Object.values(this.columnFilters || {}).some(value => String(value || '').trim() !== '');
         const hasFilter = this.searchQuery || this.selectedYear !== 'all' || this.showUndeliveredOnly || hasColumnFilter || this.cancelFilter !== 'all';
         const canceledAll = this.allOrders.filter(o => window.Utils.isOrderCanceled(o));
-        const cancelBtns = [['all', '전체'], ['active', '정상 주문만'], ['canceled', `구매취소 내역 (${canceledAll.length})`]]
+        // 10건씩 모드에선 앞부분만 받아 건수가 틀리므로 숫자를 숨긴다
+        const cancelBtns = [['all', '전체'], ['active', '정상 주문만'], ['canceled', this.partialOrders ? '구매취소 내역' : `구매취소 내역 (${canceledAll.length})`]]
             .map(([k, label]) => `<button class="btn btn-sm orders-cancel-filter-btn ${this.cancelFilter === k ? 'btn-primary' : 'btn-outline'}" data-cancel-filter="${k}">${label}</button>`)
             .join('');
         let cancelSummaryHtml = '';
@@ -1163,23 +1235,33 @@ window.SalesManagementModule = {
         try {
             this.currentPage = page || 1;
 
-            // 처음 로드일 때만 Firebase에서 전체 데이터 조회
+            const MP = window.MobilePaging;
+            const mobile = !!(MP && MP.active());
+            if (mobile) { this.pageSize = MP.SIZE; this.currentPage = 1; }
+
+            // 처음 로드일 때만 Firebase에서 데이터 조회
             // 필수항목·제품가격표·주문을 동시에 읽는다 (2026-12-14, 순차 → 병렬. 계산은 셋 다 받은 뒤 그대로)
-            if (this.allOrders.length === 0) {
-                const [required, , snap] = await Promise.all([
+            if (this.allOrders.length === 0 && mobile && this.isDefaultOrderView()) {
+                // 휴대폰 기본 보기: 주문일 최신순 10건만 (보던 만큼은 유지) (2026-12-18)
+                const size = Math.max(MP.SIZE, this.mobileShown || 0);
+                const productRatesTask = this.loadProductRates();
+                const [required, pg] = await Promise.all([
                     window.Utils.getRequiredFields('orders'),
-                    this.loadProductRates(),
-                    window.firebaseDb
-                        .collection('sales').doc('orders').collection('items')
-                        .orderBy('createdAt', 'desc')
-                        .get()
+                    MP.fetchPage(this.ordersCollection().orderBy('orderDate', 'desc'), null, size),
+                    productRatesTask
                 ]);
                 this.orderRequired = required;
-                this.allOrders = this.normalizeOrderDisplayFields(
-                    this.attachExpectedProfit(
-                        snap.docs.map(d => ({ id: d.id, ...d.data() }))
-                    )
-                );
+                this.allOrders = this.toOrderRows(pg.docs);
+                this.partialOrders = true;
+                this.ordersCursor = pg.last;
+                this.ordersHasMore = pg.hasMore;
+            } else if (this.allOrders.length === 0 || (this.partialOrders && !this.isDefaultOrderView())) {
+                const productRatesTask = this.loadProductRates();
+                const [required] = await Promise.all([
+                    window.Utils.getRequiredFields('orders'),
+                    this.fetchAllOrders(productRatesTask)
+                ]);
+                this.orderRequired = required;
             } else {
                 this.orderRequired = await window.Utils.getRequiredFields('orders');
             }
@@ -1187,10 +1269,14 @@ window.SalesManagementModule = {
             this.applyOrderFilters();
             this.filteredOrders = this.getSortedOrders(this.filteredOrders);
 
-            // 페이지에 맞는 데이터만 추출
-            const startIdx = (this.currentPage - 1) * this.pageSize;
-            const endIdx = startIdx + this.pageSize;
-            this.orders = this.filteredOrders.slice(startIdx, endIdx);
+            // 페이지에 맞는 데이터만 추출 (휴대폰: 앞에서부터 보던 만큼)
+            if (mobile) {
+                this.orders = this.filteredOrders.slice(0, Math.max(MP.SIZE, this.mobileShown || 0));
+            } else {
+                const startIdx = (this.currentPage - 1) * this.pageSize;
+                const endIdx = startIdx + this.pageSize;
+                this.orders = this.filteredOrders.slice(startIdx, endIdx);
+            }
             this.renderOrdersTable();
             this.renderPagination();
             this.renderOrderFilterBar();
@@ -1344,6 +1430,8 @@ window.SalesManagementModule = {
             this.orderSortState.direction = 'asc';
         }
 
+        // 10건씩 모드: 정렬은 전체를 받은 뒤 다시 계산 (받는 동안은 보이는 건만 정렬)
+        if (this.partialOrders && !this.isDefaultOrderView()) this.requestFullOrders();
         this.filteredOrders = this.getSortedOrders(this.filteredOrders);
         const startIdx = (this.currentPage - 1) * this.pageSize;
         const endIdx = startIdx + this.pageSize;
@@ -1626,6 +1714,22 @@ window.SalesManagementModule = {
     renderPagination() {
         const paginationContainer = document.getElementById('ordersPagination');
         if (!paginationContainer) return;
+
+        // 휴대폰: 페이지 넘김 대신 [더 보기] (2026-12-18)
+        const MP = window.MobilePaging;
+        if (MP && MP.active()) {
+            this.mobileShown = (this.orders || []).length;
+            const more = this.filteredOrders.length > this.mobileShown || (this.partialOrders && this.ordersHasMore);
+            MP.renderMore(paginationContainer, {
+                shown: this.mobileShown,
+                total: this.partialOrders ? null : this.filteredOrders.length,
+                hasMore: more,
+                loading: !!this.ordersFullLoading,
+                note: this.ordersFullLoading ? '전체 주문 불러오는 중' : '',
+                onMore: () => this.loadMoreOrders()
+            });
+            return;
+        }
 
         const totalCount = this.filteredOrders.length;
         const totalPages = Math.ceil(totalCount / this.pageSize);

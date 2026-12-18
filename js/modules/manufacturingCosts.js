@@ -54,6 +54,12 @@ window.ManufacturingCostsModule = {
     mfgColumnFilterApplyTimer: null,
     isMfgFilterComposing: false,
     mfgSortState: { column: 'orderDate', direction: 'desc' },
+    // 휴대폰 10건씩 (2026-12-18): partialCosts=true 이면 allCosts 에 주문일 최신순 앞부분만 있다 (js/mobilePaging.js)
+    partialCosts: false,
+    costsCursor: null,
+    costsHasMore: false,
+    costsFullLoading: null,
+    mobileShown: 0,
 
     async init() {
         // 나석단가표 로드
@@ -165,7 +171,65 @@ window.ManufacturingCostsModule = {
         return Array.from(years).sort((a, b) => b - a);
     },
 
+    isDefaultMfgView() {
+        const hasColumnFilter = Object.values(this.columnFilters || {}).some(v => String(v || '').trim() !== '');
+        const sort = this.mfgSortState || {};
+        return this.selectedYear === 'all' && !this.searchQuery && !hasColumnFilter
+            && sort.column === 'orderDate' && sort.direction === 'desc';
+    },
+
+    costsCollection() {
+        return window.firebaseDb.collection('sales').doc('orders').collection('items');
+    },
+
+    async fetchAllCosts() {
+        const snap = await this.costsCollection().orderBy('createdAt', 'desc').get();
+        this.allCosts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        this.partialCosts = false;
+        this.costsCursor = null;
+        this.costsHasMore = false;
+    },
+
+    // 10건씩 모드에서 검색·필터·정렬을 쓰면 전체를 한 번 받아 기존 방식으로 다시 계산한다
+    requestFullCosts() {
+        if (!this.partialCosts) return Promise.resolve();
+        if (!this.costsFullLoading) {
+            this.costsFullLoading = this.fetchAllCosts()
+                .then(() => { this.costsFullLoading = null; return this.load(1); })
+                .catch((error) => {
+                    this.costsFullLoading = null;
+                    console.error('[ManufacturingCosts] 전체 조회 실패:', error);
+                    window.Utils.showNotification('원가표 전체 조회 실패', 'error');
+                });
+            this.renderPagination();
+        }
+        return this.costsFullLoading;
+    },
+
+    // [더 보기]: 10건 더. 10건씩 모드면 서버에서 다음 10건(커서)을 받는다
+    async loadMoreCosts() {
+        const MP = window.MobilePaging;
+        const want = (this.costs || []).length + MP.SIZE;
+        try {
+            while (this.partialCosts && this.isDefaultMfgView() && this.costsHasMore && this.filteredCosts.length < want) {
+                const pg = await MP.fetchPage(this.costsCollection().orderBy('orderDate', 'desc'), this.costsCursor);
+                const seen = new Set(this.allCosts.map(c => c.id));
+                const added = pg.docs.map(d => ({ id: d.id, ...d.data() })).filter(c => !seen.has(c.id));
+                this.allCosts = this.allCosts.concat(added);
+                this.costsCursor = pg.last;
+                this.costsHasMore = pg.hasMore && added.length > 0; // 새 문서가 없으면 멈춤(무한 반복 방지)
+                this.applyMfgFilters();
+            }
+        } catch (error) {
+            console.error('[ManufacturingCosts] 다음 10건 조회 실패:', error);
+            window.Utils.showNotification('다음 원가 불러오기 실패', 'error');
+        }
+        this.mobileShown = want;
+        await this.load(1);
+    },
+
     applyMfgFilters() {
+        if (this.partialCosts && !this.isDefaultMfgView()) this.requestFullCosts();
         let data = this.allCosts;
         if (this.selectedYear !== 'all') {
             data = data.filter(o => {
@@ -313,22 +377,33 @@ window.ManufacturingCostsModule = {
     async load(page = 1) {
         try {
             this.currentPage = page || 1;
+            const MP = window.MobilePaging;
+            const mobile = !!(MP && MP.active());
+            if (mobile) { this.pageSize = MP.SIZE; this.currentPage = 1; }
 
-            // 처음 로드일 때만 Firebase에서 전체 데이터 조회
-            if (this.allCosts.length === 0) {
-                const snap = await window.firebaseDb
-                    .collection('sales').doc('orders').collection('items')
-                    .orderBy('createdAt', 'desc')
-                    .get();
-                this.allCosts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            // 처음 로드일 때만 Firebase에서 데이터 조회
+            if (this.allCosts.length === 0 && mobile && this.isDefaultMfgView()) {
+                // 휴대폰 기본 보기: 주문일 최신순 10건만 (보던 만큼은 유지) (2026-12-18)
+                const pg = await MP.fetchPage(this.costsCollection().orderBy('orderDate', 'desc'), null, Math.max(MP.SIZE, this.mobileShown || 0));
+                this.allCosts = pg.docs.map(d => ({ id: d.id, ...d.data() }));
+                this.partialCosts = true;
+                this.costsCursor = pg.last;
+                this.costsHasMore = pg.hasMore;
+            } else if (this.allCosts.length === 0 || (this.partialCosts && !this.isDefaultMfgView())) {
+                await this.fetchAllCosts();
             }
 
             this.applyMfgFilters();
 
-            // 페이지에 맞는 데이터만 추출
-            const startIdx = (this.currentPage - 1) * this.pageSize;
-            const endIdx = startIdx + this.pageSize;
-            let allItems = this.filteredCosts.slice(startIdx, endIdx);
+            // 페이지에 맞는 데이터만 추출 (휴대폰: 앞에서부터 보던 만큼)
+            let allItems;
+            if (mobile) {
+                allItems = this.filteredCosts.slice(0, Math.max(MP.SIZE, this.mobileShown || 0));
+            } else {
+                const startIdx = (this.currentPage - 1) * this.pageSize;
+                const endIdx = startIdx + this.pageSize;
+                allItems = this.filteredCosts.slice(startIdx, endIdx);
+            }
 
             // ✅ 기존 데이터 중 계산 필드가 비어있으면 자동 계산하여 저장
             const needsUpdate = [];
@@ -610,6 +685,8 @@ window.ManufacturingCostsModule = {
             this.mfgSortState.column = column;
             this.mfgSortState.direction = 'asc';
         }
+        // 10건씩 모드: 정렬은 전체를 받은 뒤 다시 계산 (받는 동안은 보이는 건만 정렬)
+        if (this.partialCosts && !this.isDefaultMfgView()) this.requestFullCosts();
 
         const dir = this.mfgSortState.direction === 'asc' ? 1 : -1;
         const col = column;
@@ -637,6 +714,22 @@ window.ManufacturingCostsModule = {
     renderPagination() {
         const paginationContainer = document.getElementById('manufacturingCostsPagination');
         if (!paginationContainer) return;
+
+        // 휴대폰: 페이지 넘김 대신 [더 보기] (2026-12-18)
+        const MP = window.MobilePaging;
+        if (MP && MP.active()) {
+            this.mobileShown = (this.costs || []).length;
+            const more = this.filteredCosts.length > this.mobileShown || (this.partialCosts && this.costsHasMore);
+            MP.renderMore(paginationContainer, {
+                shown: this.mobileShown,
+                total: this.partialCosts ? null : this.filteredCosts.length,
+                hasMore: more,
+                loading: !!this.costsFullLoading,
+                note: this.costsFullLoading ? '전체 불러오는 중' : '',
+                onMore: () => this.loadMoreCosts()
+            });
+            return;
+        }
 
         const totalCount = this.filteredCosts.length;
         const totalPages = Math.ceil(totalCount / this.pageSize);
