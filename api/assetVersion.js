@@ -76,14 +76,15 @@ function createAssetVersioner(mounts) {
      * HTML 파일을 버전 주소로 바꿔 보내는 핸들러. 파일이 바뀌면(mtime) 다시 만든다.
      * res.send 가 ETag 를 붙이고 If-None-Match 가 같으면 304 를 돌려준다.
      */
-    function htmlHandler(resolveFile) {
+    function htmlHandler(resolveFile, transform = null) {
         let cache = { file: null, mtime: 0, html: '' };
         return (req, res) => {
             const file = resolveFile();
             if (!file) return res.status(500).json({ error: 'Frontend index.html not found' });
             const mtime = fs.statSync(file).mtimeMs;
             if (cache.file !== file || cache.mtime !== mtime) {
-                cache = { file, mtime, html: rewriteHtml(fs.readFileSync(file, 'utf8')) };
+                const html = rewriteHtml(fs.readFileSync(file, 'utf8'));
+                cache = { file, mtime, html: transform ? transform(html) : html };
             }
             res.set('Cache-Control', REVALIDATE);
             res.type('html').send(cache.html);

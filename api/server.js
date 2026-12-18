@@ -142,21 +142,31 @@ const upload = multer({
 // ===== 프론트엔드 라우트 =====
 
 // Firebase 설정을 환경변수에서 클라이언트로 안전하게 전달
-app.get('/api/firebase-config', (req, res) => {
-    res.json({
-        apiKey: process.env.FIREBASE_API_KEY || '',
-        authDomain: process.env.FIREBASE_AUTH_DOMAIN || '',
-        projectId: process.env.FIREBASE_PROJECT_ID || '',
-        storageBucket: process.env.FIREBASE_STORAGE_BUCKET || '',
-        messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || '',
-        appId: process.env.FIREBASE_APP_ID || ''
-    });
+const publicFirebaseConfig = () => ({
+    apiKey: process.env.FIREBASE_API_KEY || '',
+    authDomain: process.env.FIREBASE_AUTH_DOMAIN || '',
+    projectId: process.env.FIREBASE_PROJECT_ID || '',
+    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || '',
+    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || '',
+    appId: process.env.FIREBASE_APP_ID || ''
 });
+app.get('/api/firebase-config', (req, res) => {
+    res.json(publicFirebaseConfig());
+});
+
+// 첫 화면 속도 (2026-12-18): 같은 공개 설정을 HTML 에 넣어 보내 /api/firebase-config 왕복(유럽 서버 약 0.3~0.4초)을 없앤다.
+// 값이 없으면 넣지 않고, 프런트는 예전처럼 /api/firebase-config 로 받는다.
+const injectFirebaseConfig = (html) => {
+    const cfg = publicFirebaseConfig();
+    if (!cfg.apiKey) return html;
+    const json = JSON.stringify(cfg).replace(/</g, '\\u003c');
+    return html.replace('</head>', `<script>window.__FIREBASE_CONFIG=${json};</script>\n</head>`);
+};
 
 // SPA 루트 - index.html 서빙 (정적 파일 주소에 버전 해시를 붙여서, 항상 최신 확인)
 app.get('/', assets.htmlHandler(() => frontendRootCandidates
     .map(dir => path.join(dir, 'index.html'))
-    .find(file => fs.existsSync(file))));
+    .find(file => fs.existsSync(file)), injectFirebaseConfig));
 
 // ===== API 라우트 =====
 
@@ -280,15 +290,15 @@ const buildUserProfile = ({ uid, firestoreData = {}, authUser = null, tokenData 
 };
 
 const getUserProfile = async (uid, tokenData = null) => {
-    const doc = await db.collection('users').doc(uid).get();
+    // Firestore 사용자 문서와 Auth 사용자 정보를 동시에 읽는다 (예전: 차례로 → 유럽↔서울 왕복이 겹치지 않음, 2026-12-18)
+    const [doc, authUser] = await Promise.all([
+        db.collection('users').doc(uid).get(),
+        getAuthUserSafe(uid).catch((error) => {
+            console.warn('Auth profile lookup fallback:', error?.message || error);
+            return null;
+        })
+    ]);
     const data = doc.exists ? (doc.data() || {}) : {};
-    let authUser = null;
-
-    try {
-        authUser = await getAuthUserSafe(uid);
-    } catch (error) {
-        console.warn('Auth profile lookup fallback:', error?.message || error);
-    }
 
     return buildUserProfile({ uid, firestoreData: data, authUser, tokenData });
 };
@@ -1081,6 +1091,15 @@ const PORT = process.env.PORT || 8080;
 app.listen(PORT, () => {
     console.log(`Diamond Jewelry API server listening on port ${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+    // 새 인스턴스 예열 (2026-12-18): 첫 /api/users/me 가 Firestore 연결·Auth 토큰 준비까지 떠안아 3초 넘게 걸리던 것을
+    // 서버가 뜨자마자 미리 한다. 결과는 쓰지 않으며 실패해도 무시한다(읽기 1건).
+    if (process.env.NODE_ENV === 'production') {
+        const t0 = Date.now();
+        Promise.allSettled([
+            db.collection('adminSettings').doc('menuPermissions').get(),
+            admin.auth().getUser('__warmup__').catch(() => null)
+        ]).then(() => console.log(`[warmup] firebase-admin ready in ${Date.now() - t0}ms`));
+    }
 });
 
 module.exports = app;

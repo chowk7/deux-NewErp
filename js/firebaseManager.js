@@ -13,9 +13,12 @@ class FirebaseManager {
 
     async init() {
         try {
-            // 서버에서 Firebase 설정 가져오기
-            const res = await fetch('/api/firebase-config');
-            const firebaseConfig = await res.json();
+            // Firebase 설정: HTML 에 들어 있으면 바로 사용(서버 왕복 없음, 2026-12-18), 없으면 서버에서 가져오기
+            let firebaseConfig = window.__FIREBASE_CONFIG;
+            if (!firebaseConfig || !firebaseConfig.apiKey) {
+                const res = await fetch('/api/firebase-config');
+                firebaseConfig = await res.json();
+            }
 
             if (!firebaseConfig.apiKey) {
                 throw new Error('Firebase 설정이 없습니다. Cloud Run 환경변수를 확인해주세요.');

@@ -269,15 +269,65 @@ class DiamonJewelryApp {
         const unsubscribe = window.firebaseAuth.onAuthStateChanged(async (user) => {
             if (user) {
                 this.currentUser = user;
-                this.currentUserProfile = await this.loadCurrentUserProfile(user);
-                this.showDashboard();
-                this.updateUserInfo();
+                // 첫 화면 속도 (2026-12-18): 지난번 받은 프로필(역할·메뉴)이 있으면 바로 대시보드를 띄우고,
+                // /api/users/me(유럽 서버, 평소 약 0.8초·새 서버 인스턴스면 3초 이상)는 뒤에서 받아 메뉴 권한을 다시 맞춘다.
+                // 메뉴 표시는 화면용이고 실제 읽기·쓰기 권한은 서버 API·Firestore 규칙이 검사한다.
+                const cachedProfile = this.readCachedProfile(user.uid);
+                if (cachedProfile) {
+                    this.currentUserProfile = cachedProfile;
+                    this.showDashboard();
+                    this.updateUserInfo();
+                    this.refreshProfileInBackground(user);
+                } else {
+                    this.currentUserProfile = await this.loadCurrentUserProfile(user);
+                    this.writeCachedProfile(this.currentUserProfile);
+                    this.showDashboard();
+                    this.updateUserInfo();
+                }
             } else {
                 this.currentUser = null;
                 this.currentUserProfile = null;
                 this.showLoginPage();
             }
         });
+    }
+
+    profileCacheKey(uid) {
+        return `erpProfile:${uid}`;
+    }
+
+    readCachedProfile(uid) {
+        try {
+            if (localStorage.getItem('erpProfileCache') === 'off') return null;
+            const raw = localStorage.getItem(this.profileCacheKey(uid));
+            const p = raw ? JSON.parse(raw) : null;
+            return p && p.uid === uid && p.role ? p : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    writeCachedProfile(profile) {
+        if (!profile || !profile.uid || profile.isFallback) return; // 조회 실패로 만든 임시 프로필은 저장하지 않음
+        try { localStorage.setItem(this.profileCacheKey(profile.uid), JSON.stringify(profile)); } catch (e) { /* 저장소 막힘 */ }
+    }
+
+    clearCachedProfile(uid) {
+        try { if (uid) localStorage.removeItem(this.profileCacheKey(uid)); } catch (e) { /* noop */ }
+    }
+
+    async refreshProfileInBackground(user) {
+        const fresh = await this.loadCurrentUserProfile(user);
+        if (this.currentUser !== user) return; // 그 사이 로그아웃·계정 변경
+        if (fresh.isFallback) return;         // 서버·Firestore 모두 실패: 지난 프로필 유지
+        const before = JSON.stringify(this.currentUserProfile);
+        this.currentUserProfile = fresh;
+        this.writeCachedProfile(fresh);
+        if (before === JSON.stringify(fresh)) return;
+        this.updateUserInfo();
+        if (!this.canAccessMenu(this.currentMenu)) {
+            this.handleMenuClick('dashboard', { updateHistory: false });
+        }
     }
 
     normalizeRole(role) {
@@ -336,7 +386,8 @@ class DiamonJewelryApp {
                     email: user.email || '',
                     displayName: user.displayName || '',
                     role: 'staff',
-                    allowedMenus: ['dashboard']
+                    allowedMenus: ['dashboard'],
+                    isFallback: true
                 };
             }
         }
@@ -443,6 +494,7 @@ class DiamonJewelryApp {
      * 로그아웃
      */
     logout() {
+        this.clearCachedProfile(this.currentUser?.uid);
         window.firebaseAuth.signOut().then(() => {
             this.currentUser = null;
             this.currentUserProfile = null;
@@ -507,16 +559,25 @@ class DiamonJewelryApp {
         if (empty)   empty.style.display   = 'none';
 
         try {
-            const snap = await window.firebaseDb
-                .collection('sales').doc('orders').collection('items')
-                .orderBy('orderDate', 'asc')
-                .get();
+            // 첫 화면 속도 (2026-12-18): 주문 전체(420건·약 1.7MB) 대신 배송 안 된 주문만 받는다.
+            // delivered 값은 true/false 외에 0 으로 저장된 주문이 있어(2026-12-18 기준 false 1·0 2·true 417) 거짓 값들을 함께 조회.
+            // delivered 필드가 아예 없는 주문은 잡히지 않는다(현재 0건 — 등록·CSV 경로는 모두 delivered 를 넣음).
+            // 날짜순 정렬은 받은 뒤에 한다(복합 색인 불필요).
+            // 끄기: localStorage.setItem('erpDashboardAll', 'on') 후 새로고침 → 예전처럼 전체 조회
+            let fullScan = false;
+            try { fullScan = localStorage.getItem('erpDashboardAll') === 'on'; } catch (e) { /* noop */ }
+            const ordersCol = window.firebaseDb.collection('sales').doc('orders').collection('items');
+            const snap = fullScan
+                ? await ordersCol.orderBy('orderDate', 'asc').get()
+                : await ordersCol.where('delivered', 'in', [false, 0, '', 'false', '0']).get();
+            const dateMs = o => (o.orderDate?.toDate ? o.orderDate.toDate().getTime() : (o.orderDate ? new Date(o.orderDate).getTime() || 0 : 0));
 
             const now = new Date();
             const twoWeeksMs = 14 * 24 * 60 * 60 * 1000;
 
             const rows = snap.docs
                 .map(d => ({ id: d.id, ...d.data() }))
+                .sort((a, b) => dateMs(a) - dateMs(b))
                 .filter(o => !o.delivered)
                 // 구매취소 주문은 진행 현황에서 제외
                 .filter(o => !window.Utils.isOrderCanceled(o));
