@@ -10,6 +10,17 @@ window.ImwebIntegrationModule = {
     currentStartDate: '',
     _periodCache: new Map(),     // periodKey → 서버 응답 orders (모달 1회 열기 동안 재사용, 429 방지)
     _fetching: false,
+    _nameFixes: new Map(),       // 아임웹 제품명 → 직접 고친 제품명 (취소·오류 후 다시 열어도 유지)
+    _infoDrafts: new Map(),      // 주문 → 추가 정보 입력값 (중단·오류 후 다시 열어도 유지, 저장되면 삭제)
+    _mismatchNote: '',
+
+    _draftKey(order) {
+        return `${order.orderNumber}|${order.productName}`;
+    },
+
+    _escapeHtml(v) {
+        return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    },
 
     _periods() {
         return window.SalesManagementModule?.POPUP_SYNC_PERIODS || [
@@ -99,13 +110,14 @@ window.ImwebIntegrationModule = {
             this.orders = orders;
             this.currentPeriodKey = period.key;
             this.currentStartDate = startDate;
+            this._mismatchNote = '';
             // 신규 주문만 기본 선택
             this.selectedOrders = orders.filter(o => o._importStatus === 'new');
             this.showImwebModal();
             window.Utils.showNotification(`${this.orders.length}개의 주문을 조회했습니다.`, 'success');
         } catch (error) {
             console.error('[Imweb] fetch error:', error);
-            window.Utils.showNotification(error.message || '아임웹 주문 조회 중 오류가 발생했습니다.', 'error');
+            window.Utils.showNotification(`아임웹 주문을 불러오지 못했습니다. 입력한 값은 그대로 있습니다. (${error.message || '알 수 없는 오류'})`, 'error', 5000);
         } finally {
             this._fetching = false;
             this._setPeriodButtonsDisabled(false);
@@ -184,6 +196,9 @@ window.ImwebIntegrationModule = {
         if (this.orders.length > 0) {
             text += ` · 신규 ${fresh}건 · 이미 가져옴 ${imported}건`;
             if (suspect > 0) text += ` · 중복 의심 ${suspect}건`;
+        }
+        if (this._mismatchNote) {
+            text += `<span style="display:block;margin-top:6px;padding:8px 12px;background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;color:#92400e;">${this._escapeHtml(this._mismatchNote)}</span>`;
         }
         return text;
     },
@@ -405,10 +420,12 @@ window.ImwebIntegrationModule = {
     },
 
     // 제품명 불일치 보정 모달
-    // 반환값: { 원본명: 수정명, ... } 또는 null(취소)
+    // 고친 값은 this._nameFixes 에 보관 (취소해도 유지)
+    // 반환값: 'all'(전부 추가) / 'matched'(일치하는 주문만 추가) / null(취소)
     // - unmatchedNames: 중복 제거된 불일치 제품명 배열
     // - knownNames: 기존 등록된 제품명 배열 (datalist 후보)
-    _showProductNameCorrectionModal(unmatchedNames, knownNames) {
+    // - orders: 선택한 주문 (일치 건수 표시용)
+    _showProductNameCorrectionModal(unmatchedNames, knownNames, orders) {
         return new Promise(resolve => {
             const wrapper = document.createElement('div');
             wrapper.setAttribute('data-modal', '');
@@ -421,14 +438,15 @@ window.ImwebIntegrationModule = {
             }).join('');
 
             const rows = unmatchedNames.map(name => {
-                const safe = name.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+                const safe = this._escapeHtml(name);
+                const fixed = this._escapeHtml(this._nameFixes.get(name) || name);
                 return `
                 <tr>
                     <td style="padding:10px;border:1px solid #e5e7eb;color:#6b7280;word-break:break-all;width:45%;">${safe}</td>
                     <td style="padding:10px;border:1px solid #e5e7eb;">
                         <input type="text" class="product-name-fix"
                             data-original="${safe}"
-                            value="${safe}"
+                            value="${fixed}"
                             list="${sharedListId}"
                             placeholder="기존 제품 선택 또는 새 이름 입력"
                             style="width:100%;padding:6px 8px;border:1px solid #d1d5db;border-radius:4px;font-size:13px;">
@@ -477,7 +495,10 @@ window.ImwebIntegrationModule = {
                                 <tbody>${rows}</tbody>
                             </table>
                         </div>
-                        <div style="flex-shrink:0;display:flex;gap:10px;justify-content:flex-end;padding:14px 20px;border-top:1px solid #e5e7eb;">
+                        <div id="_pfix_warning" style="display:none;flex-shrink:0;margin:0 20px 12px;padding:10px 12px;background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;color:#92400e;font-size:13px;line-height:1.6;"></div>
+                        <div style="flex-shrink:0;display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;padding:14px 20px;border-top:1px solid #e5e7eb;">
+                            <button id="_pfix_matched" class="btn btn-outline" style="display:none;"></button>
+                            <button id="_pfix_asis" class="btn btn-outline" style="display:none;">없는 이름 그대로 추가</button>
                             <button id="_pfix_confirm" class="btn btn-primary">확인 (${count}건 적용)</button>
                             <button id="_pfix_cancel" class="btn btn-outline">취소</button>
                         </div>
@@ -501,27 +522,53 @@ window.ImwebIntegrationModule = {
                 setTimeout(() => { badge.style.background = '#f0f9ff'; }, 400);
             });
 
-            wrapper.querySelector('#_pfix_confirm').addEventListener('click', () => {
-                const map = {};
-                wrapper.querySelectorAll('.product-name-fix').forEach(input => {
-                    const original = input.dataset.original;  // 브라우저가 HTML 엔티티 디코딩
-                    const corrected = input.value.trim();
-                    if (corrected && corrected !== original) map[original] = corrected;
-                });
-                wrapper.remove();
-                resolve(map);  // 빈 객체여도 OK (전부 그대로 저장)
+            const known = new Set(knownNames);
+            const saveFixes = () => wrapper.querySelectorAll('.product-name-fix').forEach(input => {
+                const original = input.dataset.original;  // 브라우저가 HTML 엔티티 디코딩
+                const corrected = input.value.trim();
+                if (corrected && corrected !== original) this._nameFixes.set(original, corrected);
+                else this._nameFixes.delete(original);
             });
+            const finish = (result) => {
+                saveFixes();
+                wrapper.remove();
+                resolve(result);
+            };
 
-            wrapper.querySelector('#_pfix_cancel').addEventListener('click', () => {
-                wrapper.remove();
-                resolve(null);
+            wrapper.querySelector('#_pfix_confirm').addEventListener('click', () => {
+                saveFixes();
+                const inputs = [...wrapper.querySelectorAll('.product-name-fix')];
+                const wrong = inputs.filter(input => !known.has(input.value.trim() || input.dataset.original));
+                if (wrong.length === 0) { finish('all'); return; }
+
+                // 아직 일치하지 않는 이름이 있으면 창을 닫지 않고 알린다 (입력값 유지)
+                inputs.forEach(input => { input.style.borderColor = wrong.includes(input) ? '#ef4444' : '#d1d5db'; });
+                const matchedCount = orders.filter(o => !(o.productName || '').trim() || known.has(this._resolveProductName(o))).length;
+                const names = wrong.map(input => `"${input.value.trim() || input.dataset.original}"`).join(', ');
+                const warning = wrapper.querySelector('#_pfix_warning');
+                warning.textContent = `제품단가표에 없는 제품명 ${wrong.length}개: ${names} - 제품명을 고쳐 주세요. 입력한 값은 그대로 있습니다.`;
+                warning.style.display = '';
+                const matchedBtn = wrapper.querySelector('#_pfix_matched');
+                matchedBtn.textContent = `일치하는 ${matchedCount}건만 추가`;
+                matchedBtn.style.display = matchedCount > 0 ? '' : 'none';
+                wrapper.querySelector('#_pfix_asis').style.display = '';
+                wrong[0].focus();
             });
+            wrapper.querySelector('#_pfix_matched').addEventListener('click', () => finish('matched'));
+            wrapper.querySelector('#_pfix_asis').addEventListener('click', () => finish('all'));
+            wrapper.querySelector('#_pfix_cancel').addEventListener('click', () => finish(null));
 
             document.body.appendChild(wrapper);
             // 첫 번째 입력에 포커스
             const first = wrapper.querySelector('.product-name-fix');
             if (first) first.focus();
         });
+    },
+
+    // 저장할 제품명 (직접 고친 이름이 있으면 그 이름)
+    _resolveProductName(order) {
+        const name = (order.productName || '').trim();
+        return this._nameFixes.get(name) || name;
     },
 
     // 선택한 주문 추가
@@ -538,6 +585,7 @@ window.ImwebIntegrationModule = {
         }
 
         try {
+            if (navigator.onLine === false) throw new Error('인터넷 연결이 끊겨 있습니다.');
             window.Utils.showNotification('제품 정보를 확인 중입니다...', 'info');
 
             // 제품단가표에서 상품명 → 상품코드·카테고리 매핑
@@ -546,29 +594,35 @@ window.ImwebIntegrationModule = {
             const productMap = {};
             productSnap.docs.forEach(d => {
                 const { productName, productCode } = d.data();
-                if (productName && productCode) productMap[productName] = productCode;
+                if (productName) productMap[productName] = productCode || productMap[productName] || '';
             });
 
             // 기존 제품명과 다른 아임웹 제품명 검출
             const knownNames = Object.keys(productMap);
+            if (knownNames.length === 0) throw new Error('제품단가표를 불러오지 못했습니다.');
+            const isKnown = (name) => productMap.hasOwnProperty(name);
             const unmatched = [...new Set(
                 this.selectedOrders
                     .map(o => (o.productName || '').trim())
-                    .filter(p => p && !productMap.hasOwnProperty(p))
+                    .filter(p => p && !isKnown(p))
             )];
+            // 그 사이 제품단가표에 등록된 이름은 고친 값 대신 원래 이름을 쓴다
+            this._nameFixes.forEach((_, name) => { if (isKnown(name)) this._nameFixes.delete(name); });
 
+            // 이번에 추가할 주문 (선택 목록 자체는 바꾸지 않아 취소·오류 후에도 그대로 남는다)
+            let targets = [...this.selectedOrders];
+            let skipped = [];
             if (unmatched.length > 0) {
-                const correctionMap = await this._showProductNameCorrectionModal(unmatched, knownNames);
-                if (correctionMap === null) return; // 사용자가 취소
-
-                // 선택 주문에 보정된 제품명 반영
-                this.selectedOrders = this.selectedOrders.map(order => {
-                    const fixed = correctionMap[(order.productName || '').trim()];
-                    return fixed ? { ...order, productName: fixed, _originalProductName: order.productName } : order;
-                });
+                const choice = await this._showProductNameCorrectionModal(unmatched, knownNames, targets);
+                if (choice === null) return; // 사용자가 취소
+                if (choice === 'matched') {
+                    const matches = (o) => !(o.productName || '').trim() || isKnown(this._resolveProductName(o));
+                    skipped = targets.filter(o => !matches(o));
+                    targets = targets.filter(matches);
+                }
             }
 
-            if (!(await window.Utils.confirm(`${this.selectedOrders.length}개의 주문을 추가하시겠습니까?`, '추가'))) return;
+            if (!(await window.Utils.confirm(`${targets.length}개의 주문을 추가하시겠습니까?`, '추가'))) return;
 
             const extractCategory = (productName) => {
                 const code = productMap[productName] || '';
@@ -601,10 +655,7 @@ window.ImwebIntegrationModule = {
             const savedDocRefs = [];
 
             // 목록에 보이는 순서대로 입력 진행 (체크한 순서가 아니라 테이블 순서)
-            const orderIndex = (o) => this.orders.findIndex(
-                x => x.orderNumber === o.orderNumber && x.productName === (o._originalProductName || o.productName)
-            );
-            const ordered = [...this.selectedOrders].sort((a, b) => orderIndex(a) - orderIndex(b));
+            const ordered = targets.sort((a, b) => this.orders.indexOf(a) - this.orders.indexOf(b));
             const total = ordered.length;
 
             // 직전 입력값을 다음 건의 기본값으로 사용 (아임웹 = 자사몰이므로 첫 건은 온라인/공식 온라인 스토어 기본)
@@ -620,7 +671,10 @@ window.ImwebIntegrationModule = {
             let applyToRest = false;
 
             for (let i = 0; i < total; i++) {
-                const order = ordered[i];
+                const source = ordered[i];
+                const order = unmatched.includes((source.productName || '').trim())
+                    ? { ...source, productName: this._resolveProductName(source) }
+                    : source;
                 // 옵션명 파싱 → 색상/사이즈 자동 기입
                 const { color, size } = this._parseOption(order.optionName);
 
@@ -629,19 +683,22 @@ window.ImwebIntegrationModule = {
                 if (applyToRest) {
                     additionalInfo = lastInfo;
                 } else {
-                    additionalInfo = await window.Utils.showAdditionalOrderModal(lastInfo, {
+                    const draft = this._infoDrafts.get(this._draftKey(source));
+                    additionalInfo = await window.Utils.showAdditionalOrderModal(draft || lastInfo, {
+                        restored: !!draft,
                         index: i + 1,
                         total,
                         order,
                         allowApplyToRest: true
                     });
                     if (!additionalInfo) {
-                        window.Utils.showNotification(`가져오기가 중단되었습니다. (${i}/${total}건 입력, 저장된 주문 없음)`, 'info');
+                        window.Utils.showNotification(`가져오기가 중단되었습니다. (${i}/${total}건 입력, 저장된 주문 없음 - 입력한 값은 다시 열면 그대로 있습니다)`, 'info', 5000);
                         return;
                     }
                     lastInfo = additionalInfo;
                     applyToRest = !!additionalInfo.applyToRest;
                 }
+                this._infoDrafts.set(this._draftKey(source), additionalInfo);
 
                 const docRef = collection.doc();
                 savedDocRefs.push(docRef);
@@ -712,6 +769,13 @@ window.ImwebIntegrationModule = {
 
             await batch.commit();
 
+            // 저장된 주문은 선택에서 빼고 '이미 가져옴'으로 표시 (다시 눌러도 중복 저장되지 않게)
+            ordered.forEach(o => {
+                o._importStatus = 'imported';
+                this._infoDrafts.delete(this._draftKey(o));
+            });
+            this.selectedOrders = this.selectedOrders.filter(o => !ordered.includes(o));
+
             // 배치 커밋 후 각 주문에 나석정보 자동입력 (제품단가표 기준, 병렬 처리)
             if (window.ManufacturingCostsModule && savedDocRefs.length > 0) {
                 window.Utils.showNotification(`나석정보 자동입력 중... (${savedDocRefs.length}건)`, 'info');
@@ -725,10 +789,19 @@ window.ImwebIntegrationModule = {
             }
 
             const newCustCount = newCustomerKeys.size;
-            let msg = `${this.selectedOrders.length}개의 주문이 추가되었습니다.`;
+            let msg = `${total}개의 주문이 추가되었습니다.`;
             if (newCustCount > 0) msg += ` (신규 고객 ${newCustCount}명 자동 등록)`;
-            window.Utils.showNotification(msg, 'success');
-            document.getElementById('imwebModal').classList.add('hidden');
+            if (skipped.length > 0) {
+                // 불일치 주문은 선택된 채 목록에 남기고 이름을 알린다
+                const names = [...new Set(skipped.map(o => `"${this._resolveProductName(o)}"`))].join(', ');
+                this._mismatchNote = `${total}건 반영, ${skipped.length}건 불일치: ${names} - 제품단가표에 없는 제품명이라 추가하지 않았습니다. 선택과 입력한 값은 그대로 있습니다.`;
+                this.renderImwebTable();
+                window.Utils.showNotification(this._mismatchNote, 'warning', 6000);
+            } else {
+                this._mismatchNote = '';
+                window.Utils.showNotification(msg, 'success');
+                document.getElementById('imwebModal').classList.add('hidden');
+            }
 
             if (window.SalesManagementModule) {
                 window.SalesManagementModule.allOrders = [];
@@ -742,7 +815,7 @@ window.ImwebIntegrationModule = {
             }
         } catch (error) {
             console.error('[Imweb] Import error:', error);
-            window.Utils.showNotification('주문 추가 중 오류가 발생했습니다: ' + error.message, 'error');
+            window.Utils.showNotification(`주문 추가 중 오류가 발생했습니다: ${error.message} - 입력한 값은 그대로 있습니다. 다시 시도해 주세요.`, 'error', 6000);
         }
     }
 };

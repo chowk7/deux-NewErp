@@ -325,6 +325,28 @@ window.SalesManagementModule = {
         const fields = this._popupSyncFields;
         // 기간 변경 시 갱신되는 현재 조회 결과
         let current = result;
+        // 기간을 바꿔 다시 조회해도 직접 고친 값이 사라지지 않게 주문 id 별로 보관
+        const edits = new Map();
+        const keepEdits = () => current.orders.forEach((o, i) => {
+            const checkbox = document.querySelector(`.order-checkbox[data-idx="${i}"]`);
+            if (!checkbox) return;
+            const values = {};
+            fields.forEach(f => {
+                const input = document.getElementById(`sync_${i}_${f.key}`);
+                if (input && input.value !== input.defaultValue) values[f.key] = input.value;
+            });
+            edits.set(o.id, { values, checked: checkbox.checked });
+        });
+        const restoreEdits = () => current.orders.forEach((o, i) => {
+            const saved = edits.get(o.id);
+            if (!saved) return;
+            const checkbox = document.querySelector(`.order-checkbox[data-idx="${i}"]`);
+            if (checkbox) checkbox.checked = saved.checked;
+            Object.entries(saved.values).forEach(([key, value]) => {
+                const input = document.getElementById(`sync_${i}_${key}`);
+                if (input) input.value = value;
+            });
+        });
 
         const html = `
             <div style="padding: 16px; max-height: 70vh; overflow-y: auto;">
@@ -401,16 +423,19 @@ window.SalesManagementModule = {
             const origText = btn.textContent;
             btn.textContent = '⏳';
             try {
-                current = await self._fetchPopupSyncOrders(key);
+                const next = await self._fetchPopupSyncOrders(key);
+                keepEdits();
+                current = next;
                 dupConfirmed = false;
                 periodBar.innerHTML = self._renderPopupSyncPeriodBar(current.period.key);
                 wrapper.querySelector('#popupSyncInfo').innerHTML = self._renderPopupSyncInfo(current);
                 wrapper.querySelector('#popupSyncTableBody').innerHTML = self._renderPopupSyncRows(current.orders);
                 const selectAll = wrapper.querySelector('#selectAllOrders');
                 if (selectAll) selectAll.checked = true;
+                restoreEdits();
             } catch (err) {
                 console.error('[SalesManagement] 매장관리 싱크 기간 변경 실패:', err);
-                window.Utils.showNotification('매장관리 데이터 가져오기 실패', 'error');
+                window.Utils.showNotification('매장관리 데이터 가져오기 실패 - 입력한 값은 그대로 있습니다.', 'error', 5000);
                 btn.textContent = origText;
                 buttons.forEach(b => { b.disabled = false; });
             }
@@ -426,14 +451,18 @@ window.SalesManagementModule = {
         });
     },
 
+    async _fetchSyncProductNames() {
+        const productSnap = await window.firebaseDb.collection('prices').doc('productRates').collection('items').get();
+        return productSnap.docs.map(d => d.data().productName).filter(n => n).sort();
+    },
+
     async openDetailedSyncModal(orders) {
         const self = this;
         
         // 제품단가표 로드 (상품명 드롭다운용)
         let productOptions = [];
         try {
-            const productSnap = await window.firebaseDb.collection('prices').doc('productRates').collection('items').get();
-            productOptions = productSnap.docs.map(d => d.data().productName).filter(n => n).sort();
+            productOptions = await this._fetchSyncProductNames();
         } catch (e) {
             console.error('[SalesManagement] 제품단가표 로드 실패:', e);
         }
@@ -441,9 +470,10 @@ window.SalesManagementModule = {
         const html = `
             <div style="padding: 16px; max-height: 75vh; overflow-y: auto;">
                 <p style="margin-bottom: 16px; color: #666;">${orders.length}건 - 모든 항목을 수정 후 저장을 클릭하세요.</p>
+                <div id="syncMismatchWarning" style="display: none; margin-bottom: 16px; padding: 10px 12px; background: #fffbeb; border: 1px solid #f59e0b; border-radius: 6px; color: #92400e; font-size: 13px; line-height: 1.6;"></div>
                 <div style="display: flex; flex-direction: column; gap: 16px;">
                     ${orders.map((order, idx) => `
-                        <div style="border: 1px solid #ddd; border-radius: 8px; padding: 16px; background: #fafafa;">
+                        <div data-sync-order="${idx}" style="border: 1px solid #ddd; border-radius: 8px; padding: 16px; background: #fafafa;">
                             <div style="font-weight: bold; margin-bottom: 12px; color: #333;">주문 ${idx + 1}</div>
                             <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px;">
                                 ${self.ORDER_FIELDS.filter(f => f.type !== 'status' && f.type !== 'computed').map(f => {
@@ -546,8 +576,10 @@ window.SalesManagementModule = {
             </div>
         `;
 
+        // 저장 진행 상태: 일부만 저장되거나 저장이 실패해도 다시 저장할 때 중복되지 않게 한다
+        const progress = { saved: new Set(), docIds: {} };
         const wrapper = window.Utils.openModal('📝 상세 수정 - 모든 필드', html, async () => {
-            await self.saveDetailedSyncOrders(orders, productOptions);
+            await self.saveDetailedSyncOrders(orders, productOptions, progress);
         }, '저장');
 
         // 모든 필드를 한 화면에 보도록 기본 모달(600px)보다 넓게 연다.
@@ -578,26 +610,51 @@ window.SalesManagementModule = {
         }
     },
 
-    async saveDetailedSyncOrders(originalOrders, productOptions = []) {
+    // 제품명 불일치 안내: 해당 상품명 칸을 표시하고 창 위쪽에 이름을 적는다 (입력값은 건드리지 않음)
+    _showSyncMismatch(originalOrders, mismatched, savedCount = 0) {
+        originalOrders.forEach((_, idx) => {
+            const input = document.querySelector(`[name="order_${idx}_productName"]`);
+            if (input) input.style.borderColor = mismatched.some(m => m.idx === idx) ? '#ef4444' : '#ccc';
+        });
+        const names = mismatched.map(m => `주문 ${m.idx + 1} "${m.name}"`).join(', ');
+        const text = mismatched.length === 0 ? ''
+            : `${savedCount > 0 ? `${savedCount}건 반영, ` : ''}${mismatched.length}건 불일치: ${names} - 제품단가표에 없는 상품명입니다. 상품명을 고친 뒤 다시 저장해 주세요. 입력한 값은 그대로 있습니다.`;
+        const box = document.getElementById('syncMismatchWarning');
+        if (box) {
+            box.textContent = text;
+            box.style.display = text ? '' : 'none';
+        }
+        return text;
+    },
+
+    async saveDetailedSyncOrders(originalOrders, productOptions = [], progress = { saved: new Set(), docIds: {} }) {
         const self = this;
         try {
-            // 상품명 검증
-            for (let idx = 0; idx < originalOrders.length; idx++) {
-                const productInput = document.querySelector(`[name="order_${idx}_productName"]`);
-                if (productInput && productInput.value) {
-                    const enteredName = productInput.value.trim();
-                    // productOptions에 정확히 일치하는 상품명이 있는지 확인
-                    const isValid = productOptions.some(p => p === enteredName);
-                    if (!isValid) {
-                        window.Utils.showNotification(`주문 ${idx + 1}: 상품명 "${enteredName}"이(가) 제품단가표에 없습니다. 올바른 상품명을 입력해주세요.`, 'error');
-                        return;
-                    }
-                }
+            if (navigator.onLine === false) throw new Error('인터넷 연결이 끊겨 있습니다.');
+
+            // 상품명 검증: 제품단가표에 정확히 일치하는 상품명만 저장하고, 없는 주문은 창에 그대로 남긴다
+            const pending = originalOrders.map((_, idx) => idx).filter(idx => !progress.saved.has(idx));
+            const findMismatched = (names) => pending
+                .map(idx => ({ idx, name: (document.querySelector(`[name="order_${idx}_productName"]`)?.value || '').trim() }))
+                .filter(({ name }) => name && !names.includes(name));
+            let mismatched = findMismatched(productOptions);
+            if (mismatched.length > 0) {
+                // 창을 연 뒤 제품단가표가 바뀌었거나 처음에 못 읽었을 수 있어 다시 확인
+                const names = await self._fetchSyncProductNames();
+                if (names.length === 0) throw new Error('제품단가표를 불러오지 못했습니다.');
+                mismatched = findMismatched(names);
+            }
+            const mismatchText = self._showSyncMismatch(originalOrders, mismatched);
+            const targets = pending.filter(idx => !mismatched.some(m => m.idx === idx));
+            if (targets.length === 0) {
+                window.Utils.showNotification(mismatchText, 'warning', 6000);
+                document.querySelector(`[name="order_${mismatched[0].idx}_productName"]`)?.focus();
+                throw window.PhoneGuard.validationError(mismatchText);
             }
 
             // 고객(구매자) 핸드폰 번호 필수 + 형식 검증 (저장은 숫자만 — 아래 기본 필드 업데이트에서 반영)
             const syncPhones = [];
-            for (let idx = 0; idx < originalOrders.length; idx++) {
+            for (const idx of targets) {
                 const phoneInput = document.querySelector(`[name="order_${idx}_phone"]`);
                 const check = window.PhoneGuard.normalize(phoneInput?.value);
                 if (!check.ok) {
@@ -611,9 +668,12 @@ window.SalesManagementModule = {
             // Firestore 문서 먼저 생성 (ID 필요)
             const docRefs = [];
             const batch = window.firebaseDb.batch();
-            originalOrders.forEach((order, idx) => {
-                const docRef = window.firebaseDb.collection('sales').doc('orders').collection('items').doc();
-                docRefs.push({ id: docRef.id, orderIdx: idx });
+            targets.forEach(idx => {
+                // 저장 실패 후 다시 저장하면 같은 문서에 이어서 저장 (중복 주문 방지)
+                if (!progress.docIds[idx]) {
+                    progress.docIds[idx] = window.firebaseDb.collection('sales').doc('orders').collection('items').doc().id;
+                }
+                docRefs.push({ id: progress.docIds[idx], orderIdx: idx });
             });
             await batch.commit();
             
@@ -634,7 +694,8 @@ window.SalesManagementModule = {
             }
             
             // 기본 필드 업데이트
-            const updatedOrders = originalOrders.map((order, idx) => {
+            const updatedOrders = targets.map(idx => {
+                const order = originalOrders[idx];
                 const docId = docRefs.find(d => d.orderIdx === idx)?.id;
                 const updated = { ...order };
                 self.ORDER_FIELDS.filter(f => f.type !== 'status' && f.type !== 'computed').forEach(f => {
@@ -751,14 +812,28 @@ window.SalesManagementModule = {
                 console.error('[SalesManagement] 신규 고객 자동추가 실패:', custErr);
             }
 
-            window.Utils.showNotification(`${updatedOrders.length}건 저장 완료`, 'success');
+            // 저장된 주문은 창에서 빼고, 불일치 주문은 입력값 그대로 남긴다
+            targets.forEach(idx => {
+                progress.saved.add(idx);
+                if (mismatched.length > 0) document.querySelector(`[data-sync-order="${idx}"]`)?.remove();
+            });
+            if (mismatched.length === 0) {
+                window.Utils.showNotification(`${updatedOrders.length}건 저장 완료`, 'success');
+            }
             self.allOrders = [];
             await self.loadOrders(1);
+            if (mismatched.length > 0) {
+                const text = self._showSyncMismatch(originalOrders, mismatched, updatedOrders.length);
+                window.Utils.showNotification(text, 'warning', 6000);
+                document.querySelector(`[name="order_${mismatched[0].idx}_productName"]`)?.focus();
+                throw window.PhoneGuard.validationError(text);
+            }
         } catch (err) {
             // 입력 검증 실패는 모달을 닫지 않도록 openModal 로 다시 던진다 (안내는 이미 표시)
             if (err?.silent) throw err;
             console.error('[SalesManagement] 저장 실패:', err);
-            window.Utils.showNotification('저장 실패: ' + err.message, 'error');
+            window.Utils.showNotification(`저장 실패: ${err.message} - 입력한 값은 그대로 있습니다. 잠시 후 다시 저장해 주세요.`, 'error', 6000);
+            throw window.PhoneGuard.validationError(err.message); // 창을 닫지 않는다
         }
     },
 

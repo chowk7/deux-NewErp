@@ -880,6 +880,7 @@ window.Utils = {
      * @param {number} [context.index]   - 현재 순번 (1부터)
      * @param {number} [context.total]   - 전체 건수
      * @param {Object} [context.order]   - 요약 표시할 주문 (customerName, productName, optionName, quantity, orderAmount, orderNumber, orderDate)
+     * @param {boolean} [context.restored] - orderData 가 이 주문에 전에 입력했던 값인지 여부 (수수료율 유지)
      * @param {boolean} [context.allowApplyToRest] - "나머지 전부 동일 적용" 버튼 표시 여부
      * @returns {Promise<{purchasePath, purchasePathDetail, installmentMonths, commissionRate, warranty, applyToRest}|null>}
      *          취소(또는 닫기) 시 null 반환
@@ -1017,6 +1018,8 @@ window.Utils = {
                 : null;
             if (!IC) wrapper.querySelector('#addl-installmentWrap')?.remove();
             pathSelect.addEventListener('change', () => installmentBinding?.sync(true));
+            // 중단·오류 전에 입력했던 값을 다시 보여줄 때는 직접 넣은 수수료율을 기본값으로 덮지 않는다
+            if (context.restored) commInput.value = orderData.commissionRate ?? '';
 
             const readValues = (applyToRest) => ({
                 purchasePath:       pathSelect.value,
