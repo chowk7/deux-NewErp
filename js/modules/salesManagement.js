@@ -3787,6 +3787,27 @@ window.SalesManagementModule = {
         }
     },
 
+    /**
+     * 주문서 출력용 나석정보 표시: "14 × 1.7mm, 2 × 1.5mm" → "1.7mm x 14개, 1.5mm x 2개"
+     * 저장값은 바꾸지 않는다. '수량 × 종류'가 확실한 항목만 바꾸고 애매하면 원문 그대로 둔다.
+     */
+    formatOrderSheetStoneInfo(raw) {
+        if (typeof raw !== 'string') return raw;
+        // 괄호 안 쉼표(예: 마퀴즈컷(7x3.5mm, 3부))는 나누지 않고, 구분자·줄바꿈은 그대로 유지
+        return raw.split(/(,(?![^()]*\))|\r?\n)/).map((part, i) => {
+            if (i % 2) return part;
+            const m = part.match(/^(\s*)([1-9]\d*)(\s*)([×xX*])(\s*)(\S.*?)(\s*)$/);
+            if (!m) return part;
+            const [, lead, qty, gapL, sign, gapR, type, tail] = m;
+            // 단위 없는 숫자(16 × 0.9), 곱셈 기호가 또 있는 값(5 × 3 × 2mm), 이미 개수로 끝나는 값은 애매함
+            if (/^[\d.]+$/.test(type) || /\s[×xX*]\s/.test(type) || /\d\s*(개|ea|pcs)$/i.test(type)) return part;
+            // ERP 가 만드는 모양은 '수량 × 종류'(×, 양쪽 공백). 그 외 표기는 규격(5x3mm)일 수 있어 더 엄격히 본다
+            const generated = sign === '×' && gapL && gapR;
+            if (!generated && (/^[\d.]+\s*(mm|[×xX*])/i.test(type) || !/(mm|ct|캐럿|\d부|컷)/i.test(type))) return part;
+            return `${lead}${type} x ${qty}개${tail}`;
+        }).join('');
+    },
+
     printOrders() {
         // SheetJS 라이브러리 로드 대기
         if (typeof XLSX === 'undefined') {
@@ -3812,7 +3833,7 @@ window.SalesManagementModule = {
             const orderDate = order.orderDate?.toDate
                 ? new Date(order.orderDate.toDate()).toLocaleDateString('ko-KR')
                 : (order.orderDate || '');
-            const stoneInfo = this.buildStoneInfoText(order);
+            const stoneInfo = this.formatOrderSheetStoneInfo(this.buildStoneInfoText(order));
 
             return {
                 '주문일': orderDate,
@@ -3830,13 +3851,17 @@ window.SalesManagementModule = {
             const workbook = XLSX.utils.book_new();
             const worksheet = XLSX.utils.json_to_sheet(excelData);
 
+            // 나석정보 칸은 가장 긴 값에 맞춰 넓힌다 (한글은 2칸, 20~60)
+            const textWidth = v => [...String(v ?? '')].reduce((w, c) => w + (c.charCodeAt(0) > 0xff ? 2 : 1), 0);
+            const stoneWidth = Math.min(60, Math.max(20, ...excelData.map(r => textWidth(r['나석정보']) + 2)));
+
             // 컬럼 너비 설정
             worksheet['!cols'] = [
                 { wch: 15 },  // 주문일
                 { wch: 15 },  // 고객명
                 { wch: 15 },  // 제품명
                 { wch: 15 },  // 옵션명
-                { wch: 20 },  // 나석정보
+                { wch: stoneWidth },  // 나석정보
                 { wch: 20 },  // 기타
                 { wch: 15 }   // 보증서
             ];
