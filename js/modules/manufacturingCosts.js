@@ -1278,6 +1278,8 @@ window.ManufacturingCostsModule = {
                     const docRef = collection.doc(docId);
                     batch.set(docRef, {
                         ...calculatedRow,
+                        // 주문ID 없이 새로 만드는 문서: 대시보드 조회용 배송완료 값을 꼭 저장
+                        ...(row.orderId ? {} : { delivered: /^(y|yes|true|1)$/i.test(String(row.delivered ?? '').trim()) }),
                         updatedAt: new Date()
                     }, { merge: true }); // 기존 필드(salesAmount 등) 보존
                 }

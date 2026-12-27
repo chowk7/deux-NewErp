@@ -234,6 +234,7 @@ class FirebaseManager {
     async addOrder(data) {
         try {
             const docRef = await this.db.collection('sales').doc('orders').collection('items').add({
+                delivered: false, // 대시보드는 delivered 가 저장된 주문만 조회
                 ...data,
                 createdAt: new Date(),
                 updatedAt: new Date()

@@ -667,11 +667,14 @@ window.SalesManagementModule = {
             
             // Firestore 문서 먼저 생성 (ID 필요)
             const docRefs = [];
+            const retriedIds = new Set();
             const batch = window.firebaseDb.batch();
             targets.forEach(idx => {
                 // 저장 실패 후 다시 저장하면 같은 문서에 이어서 저장 (중복 주문 방지)
                 if (!progress.docIds[idx]) {
                     progress.docIds[idx] = window.firebaseDb.collection('sales').doc('orders').collection('items').doc().id;
+                } else {
+                    retriedIds.add(progress.docIds[idx]);
                 }
                 docRefs.push({ id: progress.docIds[idx], orderIdx: idx });
             });
@@ -755,7 +758,12 @@ window.SalesManagementModule = {
             // 나머지 필드 일괄 업데이트
             for (const order of updatedOrders) {
                 const { id, images, ...rest } = order;
-                await window.firebaseDb.collection('sales').doc('orders').collection('items').doc(id).set(order, { merge: true });
+                const orderRef = window.firebaseDb.collection('sales').doc('orders').collection('items').doc(id);
+                // 대시보드는 delivered 가 거짓 값으로 '저장된' 주문만 조회하므로 새 주문에 false 를 넣는다.
+                // 다시 저장하는 주문은 그사이 바뀐 배송완료 값을 유지한다
+                const savedDelivered = retriedIds.has(id) ? (await orderRef.get()).data()?.delivered : undefined;
+                order.delivered = savedDelivered === undefined ? false : savedDelivered;
+                await orderRef.set(order, { merge: true });
             }
             
             // 나석정보 자동 입력
@@ -3183,6 +3191,8 @@ window.SalesManagementModule = {
                 ['orderAmount','salesAmount','commissionRate'].forEach(k => {
                     if (row[k] !== undefined) row[k] = parseFloat(String(row[k]).replace(/,/g, '')) || 0;
                 });
+                // 대시보드 조회용: 열이 없거나 N 이어도 false 로 저장
+                row.delivered = /^(y|yes|true|1)$/i.test(String(row.delivered ?? '').trim());
                 // 화면 계산 전용(computed) 열은 저장하지 않는다
                 this.ORDER_FIELDS.filter(f => f.type === 'computed').forEach(f => { delete row[f.key]; });
                 batch.set(ref, { ...row, createdAt: new Date(), updatedAt: new Date() });

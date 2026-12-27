@@ -561,7 +561,8 @@ class DiamonJewelryApp {
         try {
             // 첫 화면 속도 (2026-12-18): 주문 전체(420건·약 1.7MB) 대신 배송 안 된 주문만 받는다.
             // delivered 값은 true/false 외에 0 으로 저장된 주문이 있어(2026-12-18 기준 false 1·0 2·true 417) 거짓 값들을 함께 조회.
-            // delivered 필드가 아예 없는 주문은 잡히지 않는다(현재 0건 — 등록·CSV 경로는 모두 delivered 를 넣음).
+            // delivered 필드가 아예 없는 주문은 잡히지 않는다 → 주문을 새로 만드는 모든 경로는 delivered 를 꼭 저장해야 한다.
+            // (매장관리 싱크가 이 값을 넣지 않아 누락되던 것을 2026-12-28 수정)
             // 날짜순 정렬은 받은 뒤에 한다(복합 색인 불필요).
             // 끄기: localStorage.setItem('erpDashboardAll', 'on') 후 새로고침 → 예전처럼 전체 조회
             let fullScan = false;
