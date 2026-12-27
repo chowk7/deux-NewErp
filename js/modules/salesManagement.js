@@ -3789,13 +3789,18 @@ window.SalesManagementModule = {
 
     /**
      * 주문서 출력용 나석정보 표시: "14 × 1.7mm, 2 × 1.5mm" → "1.7mm x 14개, 1.5mm x 2개"
-     * 저장값은 바꾸지 않는다. '수량 × 종류'가 확실한 항목만 바꾸고 애매하면 원문 그대로 둔다.
+     * 저장값은 바꾸지 않는다. '수량 × 종류'(예전 형식은 '종류 x 수량')가 확실한 항목만 바꾸고 애매하면 원문 그대로 둔다.
      */
     formatOrderSheetStoneInfo(raw) {
         if (typeof raw !== 'string') return raw;
         // 괄호 안 쉼표(예: 마퀴즈컷(7x3.5mm, 3부))는 나누지 않고, 구분자·줄바꿈은 그대로 유지
         return raw.split(/(,(?![^()]*\))|\r?\n)/).map((part, i) => {
             if (i % 2) return part;
+            // 예전 형식 '종류 x 수량'(1.5mm x 43): 종류에 단위·컷이 분명할 때만 '개'를 붙인다 (숫자로 끝나면 규격일 수 있음: 페어컷 5 x 3)
+            const old = part.match(/^(\s*)(\S.*?)\s+[×xX*]\s+([1-9]\d*)(\s*)$/);
+            if (old && /(mm|ct|캐럿|\d부|컷)/i.test(old[2]) && !/\s[×xX*]\s|\d$/.test(old[2])) {
+                return `${old[1]}${old[2]} x ${old[3]}개${old[4]}`;
+            }
             const m = part.match(/^(\s*)([1-9]\d*)(\s*)([×xX*])(\s*)(\S.*?)(\s*)$/);
             if (!m) return part;
             const [, lead, qty, gapL, sign, gapR, type, tail] = m;
