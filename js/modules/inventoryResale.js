@@ -16,7 +16,8 @@
  *   목표 제조가격 = 재고 화면의 제조가격(manufacturingPrice, VAT포함). 없으면 원래 주문의 제조가격.
  *   복사 후 다시 계산한 제조가격이 목표와 1원 넘게 다르면 차액(VAT 제외)을 기타비용에 더해 맞춘다.
  *
- *   입력 완료(inputCompleted)는 건드리지 않는다 — 담당자가 확인 후 체크 (CFO 확정).
+ *   입력 완료(inputCompleted): 원가를 실제로 채우면 같은 쓰기에서 true 로 자동 체크한다 (2026-12-28 대표님 지시,
+ *   이전 '담당자가 확인 후 체크' 규칙을 대체). 원가 자료가 없어 못 채우면 건드리지 않는다.
  *   연결: 주문.resoldInventoryId / resoldSourceOrderId / resoldAt,
  *         inventory_costs.resoldOrderId / resoldOrderNumber / resoldAt
  */
@@ -83,7 +84,7 @@
         return { fields, mode, expected, result, adjusted };
     }
 
-    /** 주문 → Firestore update 데이터 (원가 필드 + 계산 필드 + 연결) */
+    /** 주문 → Firestore update 데이터 (원가 필드 + 계산 필드 + 입력 완료 + 연결) */
     function buildOrderUpdate(built, link, now = new Date()) {
         const res = built.result;
         return {
@@ -94,6 +95,8 @@
             manufacturingCost: res.manufacturingCost,
             salesProfit: res.salesProfit,
             salesProfitRate: res.salesProfitRate,
+            // 제조원가표 체크박스 저장과 같은 불리언. 매출이익은 위에서 같은 식(매출 − 수수료 − 제조가격)으로 이미 계산됨
+            ...(num(res.manufacturingCost) > 0 ? { inputCompleted: true } : {}),
             resoldInventoryId: link.inventoryId,
             resoldSourceOrderId: link.sourceOrderId || null,
             resoldAt: now,

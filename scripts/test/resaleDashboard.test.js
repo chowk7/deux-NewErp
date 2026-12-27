@@ -65,11 +65,11 @@ test('원가 자료 없으면 fields null', () => {
     assert.strictEqual(b.fields, null);
 });
 
-test('주문 update: 계산 필드·연결 포함, 입력완료는 건드리지 않음', () => {
+test('주문 update: 계산 필드·연결 포함, 원가를 채우면 입력완료 true (2026-12-28)', () => {
     const b = R.buildCostFields({ salesAmount: 1000000 }, null, 550000, calc);
     const u = R.buildOrderUpdate(b, { inventoryId: 'inv1', sourceOrderId: null }, new Date(0));
     assert.strictEqual(u.resoldInventoryId, 'inv1');
-    assert.ok(!('inputCompleted' in u));
+    assert.strictEqual(u.inputCompleted, true);
     near(u.manufacturingCost, 550000, '제조가격');
 });
 

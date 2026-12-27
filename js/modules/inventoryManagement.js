@@ -19,7 +19,7 @@
  *     inventory_costs 에 source='order_cancel', sourceOrderId(주문 문서 ID), sourceOrderNumber 를 남긴다.
  *     → 제조가격을 고치거나 다시 불러와도 sourceOrderId·sourceOrderNumber 연결은 유지한다 (linkFieldsFor).
  *     재판매(2026-12-05): 상태 변경에서 '재판매' + 판매 주문 선택 시 그 주문 제조원가를 자동 입력하고
- *     resoldOrderId·resoldOrderNumber·resoldAt 를 남긴다 (inventoryResale.js).
+ *     resoldOrderId·resoldOrderNumber·resoldAt 를 남긴다 (inventoryResale.js). 원가를 채운 주문은 입력 완료도 자동 체크(2026-12-28).
  *     원가 상세(2026-12-06): 'detail' 객체에 제조원가표 항목(금중량·금시세·금값·물림비·공임·도금·나석·기타)을 저장하고
  *     manufacturingPrice 에 계산된 제조가격을 넣는다 (source='detail', inventoryCostDetail.js).
  *     빠른 수정(✎)·수정 폼에서 숫자만 바꾸면 차액(÷1.1)을 상세의 기타비용에 더해 상세값과 맞춘다.
@@ -1195,7 +1195,7 @@ window.InventoryManagementModule = {
             });
             w.remove();
             window.Utils.showNotification(`상태 변경: ${item.status || '?'} → ${newStatus}` +
-                (resale && resale.orderNumber ? ` · 주문 #${resale.orderNumber} 제조가격 ${this.won(resale.manufacturingCost)}원 입력` : ''), 'success');
+                (resale && resale.orderNumber ? ` · 주문 #${resale.orderNumber} 제조가격 ${this.won(resale.manufacturingCost)}원 입력${resale.inputCompleted ? ' · 입력 완료 자동 체크' : ''}` : ''), 'success');
             await this.load();
         }, '변경');
         this.bindResaleBox(item);
@@ -1211,6 +1211,10 @@ window.InventoryManagementModule = {
             : c.sourceOrderId
             ? `구매취소 재입고 (원래 주문 #${this.esc(c.sourceOrderNumber || c.sourceOrderId)}) → 원래 주문의 원가 항목을 복사`
             : (price !== null ? `재고 제조가격 ${this.won(price)}원 → ÷1.1 을 '기타비용'에 입력` : '재고에 제조가격이 없어 원가는 입력되지 않습니다');
+        const hasCost = this.hasDetail(item.id) || !!c.sourceOrderId || price !== null;
+        const doneNote = hasCost
+            ? `원가가 입력되면 제조원가표의 '입력 완료'도 자동으로 체크됩니다.`
+            : `원가가 입력되지 않으므로 '입력 완료'도 체크되지 않습니다.`;
         const show = item.status === '재판매' ? '' : 'display:none;';
         return `
             <div id="invResaleBox" style="${show}border:1px solid #ede9fe;background:#faf5ff;border-radius:8px;padding:10px 12px;margin-top:4px;">
@@ -1221,7 +1225,7 @@ window.InventoryManagementModule = {
                 <div class="form-group" style="margin-bottom:6px;">
                     <input type="text" name="resaleOrderNumber" id="invResaleOrderNo" placeholder="목록에 없으면 주문번호 입력">
                 </div>
-                <p style="font-size:12px;color:#6b7280;margin:0;">원가 출처: ${src}<br>입력 완료 체크는 하지 않습니다 — 제조원가표에서 확인 후 체크해주세요.</p>
+                <p style="font-size:12px;color:#6b7280;margin:0;">원가 출처: ${src}<br>${doneNote}</p>
             </div>`;
     },
 
@@ -1298,7 +1302,7 @@ window.InventoryManagementModule = {
         const invDetail = this.hasDetail(item.id) ? window.InventoryCostDetail.asOrderLike(c.detail, calc) : null;
         const built = R.buildCostFields(target, source, invPrice, calc, invDetail);
         if (!built.fields) {
-            window.Utils.showNotification('재고에 제조가격이 없어 원가는 입력하지 않고 상태만 변경합니다.', 'info');
+            window.Utils.showNotification('재고에 제조가격이 없어 원가와 입력 완료는 그대로 두고 상태만 변경합니다.', 'info');
             return { orderNumber: '' };
         }
 
@@ -1306,17 +1310,21 @@ window.InventoryManagementModule = {
         if (existing || R.isDone(target.inputCompleted) || target.resoldInventoryId) {
             const msg = `주문 #${target.orderNumber || ''} (${target.customerName || ''})\n` +
                 `이미 제조가격 ${this.won(target.manufacturingCost)}원${R.isDone(target.inputCompleted) ? ' · 입력 완료' : ''}${target.resoldInventoryId ? ' · 다른 재고와 연결됨' : ''}\n` +
-                `재고 원가 ${this.won(built.expected)}원으로 덮어쓸까요?`;
+                `재고 원가 ${this.won(built.expected)}원으로 덮어쓸까요?\n` +
+                (R.isDone(target.inputCompleted) ? '(입력 완료 체크는 유지됩니다)' : '(입력 완료도 자동으로 체크됩니다)');
             if (!confirm(msg)) return { cancelled: true };
         }
 
         const upd = R.buildOrderUpdate(built, { inventoryId: item.id, sourceOrderId: source ? source.id : null }, now);
         await col.doc(orderId).update(upd);
+        // 매출표·제조원가표가 화면에 캐시한 옛 주문값(원가·입력 완료) 대신 다시 읽게 한다
+        if (window.SalesManagementModule) window.SalesManagementModule.allOrders = [];
+        M.allCosts = [];
         await db.collection(this.COL_COSTS).doc(item.id).set({
             itemId: item.id, resoldOrderId: orderId, resoldOrderNumber: target.orderNumber || '', resoldAt: now,
         }, { merge: true });
         if (built.adjusted) console.info(`[Inventory] 재판매 원가 보정: 기타비용 ${built.adjusted}원 (목표 ${built.expected}원)`);
-        return { orderNumber: target.orderNumber || orderId, manufacturingCost: upd.manufacturingCost, mode: built.mode };
+        return { orderNumber: target.orderNumber || orderId, manufacturingCost: upd.manufacturingCost, inputCompleted: upd.inputCompleted === true, mode: built.mode };
     },
 
     // ===== 삭제 · 복원 · 숨김일 수정 =====
