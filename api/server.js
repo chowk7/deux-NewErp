@@ -58,7 +58,7 @@ app.use(helmet({
                 "https://openapi.imweb.me",
                 "https://firebasestorage.googleapis.com",
             ],
-            imgSrc: ["'self'", "data:", "https://storage.googleapis.com"],
+            imgSrc: ["'self'", "data:", "https://storage.googleapis.com", "https://firebasestorage.googleapis.com"],
             frameSrc: ["'none'"],
         },
     },

@@ -1744,10 +1744,11 @@ window.SalesManagementModule = {
             this._tableHandler = (e) => {
                 const btn = e.target.closest('[data-action]');
                 if (!btn) return;
+                if (btn.matches('a[href="#"]')) e.preventDefault();
                 const action = btn.dataset.action;
                 const id = btn.dataset.id;
                 if (typeof this[action] === 'function') {
-                    this[action](id);
+                    this[action](id, btn.dataset.type);
                 }
             };
             table.addEventListener('click', this._tableHandler);
@@ -2082,35 +2083,13 @@ window.SalesManagementModule = {
                         <label>영수증 이미지 (여러 개 가능)</label>
                         <input type="file" name="img_salesReceipt" accept="image/*" multiple
                             style="font-size:0.875rem;">
-                        ${order?.images?.salesReceipt?.length ? `<div style="margin-top:8px;">
-                            <p style="font-size:0.8rem;color:#6b7280;margin:4px 0;">저장된 이미지 (${order.images.salesReceipt.length}개):</p>
-                            <div id="receipt-images-display" style="display:flex;flex-wrap:wrap;gap:6px;">
-                                ${order.images.salesReceipt.map((img, idx) => `
-                                    <div style="position:relative;width:60px;height:60px;border:1px solid #ddd;border-radius:4px;overflow:hidden;">
-                                        <img src="${img.url || ''}" style="width:100%;height:100%;object-fit:cover;" 
-                                            onerror="this.style.display='none'"
-                                            data-path="${img.path}">
-                                    </div>
-                                `).join('')}
-                            </div>
-                        </div>` : ''}
+                        ${this._savedImageThumbsHtml(order, 'salesReceipt')}
                     </div>
                     <div class="form-group">
                         <label>주문서 이미지 (여러 개 가능)</label>
                         <input type="file" name="img_orderSheet" accept="image/*" multiple
                             style="font-size:0.875rem;">
-                        ${order?.images?.orderSheet?.length ? `<div style="margin-top:8px;">
-                            <p style="font-size:0.8rem;color:#6b7280;margin:4px 0;">저장된 이미지 (${order.images.orderSheet.length}개):</p>
-                            <div id="order-images-display" style="display:flex;flex-wrap:wrap;gap:6px;">
-                                ${order.images.orderSheet.map((img, idx) => `
-                                    <div style="position:relative;width:60px;height:60px;border:1px solid #ddd;border-radius:4px;overflow:hidden;">
-                                        <img src="${img.url || ''}" style="width:100%;height:100%;object-fit:cover;"
-                                            onerror="this.style.display='none'"
-                                            data-path="${img.path}">
-                                    </div>
-                                `).join('')}
-                            </div>
-                        </div>` : ''}
+                        ${this._savedImageThumbsHtml(order, 'orderSheet')}
                     </div>
                 </div>
             </div>
@@ -2357,6 +2336,7 @@ window.SalesManagementModule = {
                 await this.loadOrders();
             }
         );
+        this._loadSavedImageThumbs(wrapper, order);
 
         // 구매취소 / 취소철회 버튼 (주문 수정 화면) — 처리 후 수정 화면을 닫고 목록을 새로 읽는다
         wrapper.querySelector('#orderFormCancelBtn')?.addEventListener('click', () => {
@@ -3766,25 +3746,183 @@ window.SalesManagementModule = {
         });
     },
 
-    async viewOrderImage(orderId, imageType) {
-        const order = this.orders.find(o => o.id === orderId);
-        const imageData = order?.images?.[imageType];
-        if (!imageData || imageData.length === 0) return;
-        // 새 구조: 배열 [{path, url}] 또는舊 구조: path 문자열
-        const imageInfo = Array.isArray(imageData) ? imageData[0] : { path: imageData };
+    // ===== 첨부이미지 보기 =====
+    // 저장 형식 (모두 지원): {path, url} — url 이 비공개 GCS(new_erp) 또는 Firebase Storage / 문자열 path — 위치가 기록되지 않음
+    GCS_IMAGE_PREFIX: 'https://storage.googleapis.com/new_erp/',
+    SIGNED_URL_MS: 14 * 60 * 1000, // 서명 주소는 15분 유효
+
+    /** 주문의 해당 종류 이미지 전부 → [{path, url}] */
+    _orderImageEntries(order, imageType) {
+        const val = order?.images?.[imageType];
+        return (Array.isArray(val) ? val : [val]).map(v => {
+            const raw = typeof v === 'string' ? (/^https?:\/\//i.test(v) ? { url: v } : { path: v }) : (v || {});
+            const url = /^https?:\/\//i.test(raw.url || '') ? raw.url : '';
+            const path = String(raw.path || '') || (url.startsWith(this.GCS_IMAGE_PREFIX) ? url.slice(this.GCS_IMAGE_PREFIX.length) : '');
+            return { path, url };
+        }).filter(v => v.path || v.url);
+    },
+
+    async _signedImageUrl(path) {
+        const token = await window.firebaseAuth.currentUser?.getIdToken();
+        if (!token) throw new Error('로그인이 만료되었습니다. 다시 로그인해주세요.');
+        let res;
         try {
-            let url = imageInfo.url;
-            if (!url && imageInfo.path) {
-                url = await window.firebaseStorage.ref(imageInfo.path).getDownloadURL();
-            }
-            if (url) {
-                window.open(url, '_blank');
-            } else {
-                window.Utils.showNotification('이미지 URL을 찾을 수 없습니다.', 'error');
-            }
+            res = await fetch(`/api/signed-url?path=${encodeURIComponent(path)}`, { headers: { 'Authorization': `Bearer ${token}` } });
         } catch (e) {
-            window.Utils.showNotification('이미지를 불러올 수 없습니다.', 'error');
+            throw new Error('네트워크 오류로 이미지를 불러오지 못했습니다.');
         }
+        if (res.status === 401) throw new Error('로그인이 만료되었습니다. 다시 로그인해주세요.');
+        const url = res.ok ? (await res.json()).url : '';
+        if (!url) throw new Error(`이미지 주소를 받지 못했습니다. (${res.status})`);
+        return url;
+    },
+
+    /** 이미지 주소를 받을 방법 목록 (앞에서부터 시도). GCS 는 비공개라 저장된 url 대신 서명 주소를 쓴다 */
+    _imageUrlSources({ path, url }) {
+        const signed = () => this._signedImageUrl(path);
+        const firebase = () => window.firebaseStorage.ref(path).getDownloadURL();
+        if (url && !url.startsWith(this.GCS_IMAGE_PREFIX)) return [() => url];
+        return url ? [signed] : [signed, firebase];
+    },
+
+    _showImage(img, url) {
+        return new Promise((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('load'));
+            img.src = url;
+        });
+    },
+
+    /** img 에 이미지를 띄우고 주소를 돌려준다. 실패하면 이유가 담긴 오류 (주소라도 받았으면 err.url) */
+    async _loadOrderImage(entry, img) {
+        let url = '';
+        for (const source of this._imageUrlSources(entry)) {
+            let next;
+            try {
+                next = await source();
+            } catch (e) {
+                if (!String(e?.code || '').startsWith('storage/')) throw e;   // 로그인·네트워크·서버 오류
+                if (e.code !== 'storage/object-not-found') throw new Error(`이미지를 불러오지 못했습니다. (${e.code})`);
+                continue;
+            }
+            url = next;
+            try {
+                await this._showImage(img, url);
+                return url;
+            } catch (e) { /* 다음 저장소에서 다시 시도 */ }
+        }
+        if (!entry.url.startsWith(this.GCS_IMAGE_PREFIX) && await this._firebaseFileSize(entry.path) === 0) {
+            throw new Error('저장된 파일이 비어 있습니다(0바이트). 원본을 다시 첨부해주세요.');
+        }
+        const err = new Error('파일이 없거나 화면에 표시할 수 없는 형식입니다.');
+        err.url = url;
+        throw err;
+    },
+
+    async _firebaseFileSize(path) {
+        try {
+            return Number((await window.firebaseStorage.ref(path).getMetadata()).size);
+        } catch (e) {
+            return null;
+        }
+    },
+
+    async viewOrderImage(orderId, imageType) {
+        const order = this.orders.find(o => o.id === orderId) || this.allOrders.find(o => o.id === orderId);
+        this._openOrderImages(order, imageType);
+    },
+
+    /** 해당 종류 이미지를 모두 화면 안 창에 표시. 새 탭은 실제 링크라 팝업 차단에 걸리지 않는다 */
+    _openOrderImages(order, imageType) {
+        const label = window.OrderManagementModule?.IMAGE_TYPES?.find(t => t.key === imageType)?.label || '첨부 이미지';
+        const entries = this._orderImageEntries(order, imageType);
+        if (!entries.length) {
+            window.Utils.showNotification(`${label} 이미지가 없습니다.`, 'error');
+            return;
+        }
+        const wrapper = window.Utils.openModal(`${label} (${entries.length}장)`, `
+            <p style="font-size:12px;color:#6b7280;margin:0 0 10px;">사진을 누르면 크게 보입니다.</p>
+            <div class="order-image-list" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px;">
+                ${entries.map((_, i) => `
+                    <div class="order-image-item" style="min-width:0;border:1px solid #e5e7eb;border-radius:6px;padding:8px;">
+                        <img alt="${label} ${i + 1}" style="display:none;width:100%;max-height:320px;object-fit:contain;cursor:zoom-in;">
+                        <p class="order-image-status" style="font-size:13px;color:#6b7280;margin:8px 0;word-break:keep-all;">불러오는 중...</p>
+                        <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
+                            <span>${i + 1} / ${entries.length}</span>
+                            <a target="_blank" rel="noopener noreferrer" style="display:none;padding:8px 0;">새 탭에서 열기</a>
+                        </div>
+                    </div>`).join('')}
+            </div>`);
+        const content = wrapper.querySelector('.modal-content');
+        if (content && entries.length > 1) content.style.maxWidth = '960px';
+
+        wrapper.querySelectorAll('.order-image-item').forEach((box, i) => {
+            const img = box.querySelector('img');
+            const status = box.querySelector('.order-image-status');
+            const link = box.querySelector('a');
+            let loadedAt = 0;
+            const setLink = url => { link.style.display = url ? '' : 'none'; if (url) link.href = url; };
+            const load = async () => {
+                try {
+                    setLink(await this._loadOrderImage(entries[i], img));
+                    img.style.display = 'block';
+                    status.style.display = 'none';
+                } catch (e) {
+                    img.style.display = 'none';
+                    status.style.display = '';
+                    status.style.color = '#b91c1c';
+                    status.textContent = e.message;
+                    setLink(e.url);
+                }
+                loadedAt = Date.now();
+            };
+            img.addEventListener('click', () => {
+                const big = img.style.maxHeight !== 'none';
+                img.style.maxHeight = big ? 'none' : '320px';
+                img.style.cursor = big ? 'zoom-out' : 'zoom-in';
+                box.style.gridColumn = big ? '1 / -1' : '';
+            });
+            link.addEventListener('click', e => {
+                if (Date.now() - loadedAt < this.SIGNED_URL_MS) return;
+                e.preventDefault();
+                window.Utils.showNotification('이미지 주소가 만료되어 다시 불러옵니다. 잠시 후 다시 눌러주세요.', 'info');
+                load();
+            });
+            load();
+        });
+    },
+
+    // 주문 수정창의 저장된 이미지 썸네일 (주소는 창을 연 뒤 _loadSavedImageThumbs 가 채운다)
+    _savedImageThumbsHtml(order, imageType) {
+        const n = this._orderImageEntries(order, imageType).length;
+        if (!n) return '';
+        return `<div style="margin-top:8px;">
+            <p style="font-size:0.8rem;color:#6b7280;margin:4px 0;">저장된 이미지 (${n}개):</p>
+            <div class="saved-image-thumbs" data-type="${imageType}" style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${`<button type="button" title="크게 보기" style="position:relative;width:60px;height:60px;padding:0;border:1px solid #ddd;border-radius:4px;overflow:hidden;background:#f9fafb;color:#6b7280;font-size:11px;cursor:pointer;">
+                    <img alt="" style="display:none;width:100%;height:100%;object-fit:cover;"><span>...</span>
+                </button>`.repeat(n)}
+            </div>
+        </div>`;
+    },
+
+    _loadSavedImageThumbs(wrapper, order) {
+        wrapper.querySelectorAll('.saved-image-thumbs').forEach(group => {
+            const imageType = group.dataset.type;
+            const entries = this._orderImageEntries(order, imageType);
+            group.querySelectorAll('button').forEach((btn, i) => {
+                const img = btn.querySelector('img');
+                const text = btn.querySelector('span');
+                btn.addEventListener('click', () => this._openOrderImages(order, imageType));
+                this._loadOrderImage(entries[i], img).then(() => {
+                    img.style.display = 'block';
+                    text.style.display = 'none';
+                }).catch(e => {
+                    text.textContent = '열 수 없음';
+                    btn.title = e.message;
+                });
+            });
+        });
     },
 
     /**
