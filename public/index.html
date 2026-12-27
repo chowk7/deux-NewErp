@@ -364,7 +364,7 @@
                         <p style="color:#6b7280;font-size:0.875rem;margin:0 0 12px;">
                             매장관리 앱 <b>백화점가격 &gt; 관리자 설정</b>의 "나석 가격(총 캐럿별)"과 같은 Firestore 값(<code>adminSettings/discount.stonePrices</code>)을 읽고 씁니다.
                             어느 쪽에서 저장해도 양쪽에 같은 값이 적용됩니다.
-                            일반 제품은 총 나석 캐럿 기준, 귀걸이는 나석 한 알 캐럿 기준 가격 × 수량. 구간 사이 값은 아래 구간, 1ct 미만은 0원.
+                            한 알이 1ct 이상인 나석이 있을 때만 적용합니다(작은 알의 합계가 1ct를 넘어도 0원). 일반 제품은 총 나석 캐럿 기준, 귀걸이는 나석 한 알 캐럿 기준 가격 × 수량. 구간 사이 값은 아래 구간.
                         </p>
                         <form id="stonePaymentSettingsForm">
                             <div style="overflow-x:auto;">

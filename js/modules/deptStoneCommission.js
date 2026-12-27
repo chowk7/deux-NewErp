@@ -10,8 +10,9 @@
  *    - 적용 시작일 `stoneCommissionEffectiveDate` (이 날짜 이전 주문은 자동 적용하지 않음 = 소급 없음).
  *
  * 2) 주문별 나석 결제 수수료
- *    - 백화점 오프라인 주문(구매경로상세에 '백화점')에서 1캐럿 이상 나석이 들어간 제품이면
- *      나석결제액 = 캐럿 구간 가격 (매장관리 앱과 같은 규칙, 최종주문금액·매출금액 중 작은 값으로 상한)
+ *    - 백화점 오프라인 주문(구매경로상세에 '백화점')에서 한 알이 1캐럿 이상인 나석이 들어간 제품이면
+ *      (작은 알의 합계가 1ct 를 넘는 것은 대상 아님: 0.17ct × 7 = 1.19ct → 미적용. 2026-12-28 대표님)
+ *      나석결제액 = 합계 캐럿 구간 가격, 귀걸이는 한 알 기준 × 수량 (매장관리 앱과 같은 규칙, 최종주문금액·매출금액 중 작은 값으로 상한)
  *      수수료 = 나석결제액 × 나석수수료율 + (매출금액 - 나석결제액) × 주문 수수료율
  *    - 계산 결과는 주문 문서에 스냅샷으로 저장한다 (deptStone* 필드).
  *      deptStoneApplied !== true 인 주문(기존 주문 포함)은 기존 방식(매출금액 × 수수료율) 그대로.
@@ -240,11 +241,14 @@
                     parts.push(`${fancy ? '귀걸이 팬시' : '귀걸이 라운드'} ${this.getTierLabel(ct)}×${s.qty}`);
                 });
                 result.basis = parts.length ? parts.join(', ') : '1ct 미만';
-            } else if (totalCarat >= 1) {
+            } else if (maxCarat >= 1) {
+                // 한 알이 1ct 이상일 때만 적용하고, 금액 구간은 합계 캐럿으로 정한다 (매장관리 앱과 동일)
                 result.amount = this.getTierPrice(hasFancy ? prices.generalFancy : prices.generalRound, totalCarat);
                 result.basis = `${hasFancy ? '일반 팬시' : '일반 라운드'} 총 ${result.totalCarat}ct → ${this.getTierLabel(totalCarat)} 구간`;
             } else {
-                result.basis = totalCarat > 0 ? `총 ${result.totalCarat}ct (1ct 미만)` : '캐럿 표기 나석 없음';
+                result.basis = totalCarat > 0
+                    ? `총 ${result.totalCarat}ct · 한 알 최대 ${maxCarat}ct (1ct 미만)`
+                    : '캐럿 표기 나석 없음';
             }
             return result;
         },
@@ -419,7 +423,7 @@
                 const date = this.toDateStr(order.orderDate);
                 const reason = date && date < settings.effectiveDate
                     ? `적용 시작일(${settings.effectiveDate}) 이전 주문 — 자동 적용하지 않습니다. 필요하면 아래 수동입력을 쓰세요.`
-                    : `1ct 이상 나석 없음 (${auto.basis}) — 기존 방식으로 계산합니다.`;
+                    : `한 알이 1ct 이상인 나석 없음 (${auto.basis}) — 기존 방식으로 계산합니다.`;
                 return `<span style="color:#6b7280;">${reason}</span>`;
             }
             const b = this.getOrderCommission({ ...order, ...patch });
