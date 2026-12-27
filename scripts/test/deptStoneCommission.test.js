@@ -104,6 +104,56 @@ test('applyToSavedOrder(주문관리·제조원가 저장 경로) → 문서에 
     assert.strictEqual(saved.salesProfit, 700000);
 });
 
+// ── 적용 시작일(2026-11-12) 이전에 소급 적용된 주문 (2026-12-28 대표님: 저장해도 유지) ──
+const OLD = { orderDate: '2026-03-01' };
+const oldApplied = (stones, extra = {}) => {
+    const o = order(stones, { ...OLD, deptStoneApplied: true, deptStonePaymentAuto: 700000, deptStonePaymentManual: null, deptStoneCommissionRate: 15, ...extra });
+    return { ...o, ...DSC.buildOrderFields({ ...o, orderDate: '2026-12-27' }, settings, {}) };
+};
+
+test('시작일 이전 적용 주문을 변경 없이 저장 → 그대로 유지', () => {
+    const o = oldApplied([['1캐럿', 1]]);
+    const p = DSC.buildOrderFields(o, settings, { manual: '' });
+    assert.strictEqual(p.deptStoneApplied, true);
+    Object.keys(p).forEach(k => assert.strictEqual(p[k], o[k], k));
+    assert.strictEqual(p.deptCommissionTotal, 700000 * 0.15 + 1300000 * 0.25);
+});
+
+test('시작일 이전 적용 주문: 저장된 수수료율·수동 결제액 유지', () => {
+    const r = DSC.buildOrderFields(oldApplied([['1캐럿', 1]], { deptStoneCommissionRate: 12 }), settings, {});
+    assert.strictEqual(r.deptStoneCommissionRate, 12);
+    const m = DSC.buildOrderFields(oldApplied([], { deptStonePaymentManual: 1400000 }), settings, { manual: '1400000' });
+    assert.strictEqual(m.deptStoneApplied, true);
+    assert.strictEqual(m.deptStonePayment, 1400000);
+});
+
+test('시작일 이전 적용 주문: 나석을 1ct 미만으로 바꾸면 해제, 안내는 날짜가 아닌 캐럿 이유', () => {
+    const o = { ...oldApplied([['1캐럿', 1]]), stoneArray: JSON.stringify([{ stoneType: '0.5ct', stoneQty: 3 }]) };
+    const p = DSC.buildOrderFields(o, settings, { manual: '' });
+    assert.strictEqual(p.deptStoneApplied, false);
+    assert.strictEqual(p.deptCommissionTotal, 500000);
+    assert.strictEqual(p.deptStoneBasis, '총 1.5ct · 한 알 최대 0.5ct (1ct 미만)');
+    const html = DSC.renderOrderBreakdownHtml(o, p, settings);
+    assert.match(html, /한 알이 1ct 이상인 나석 없음/);
+    assert.doesNotMatch(html, /적용 시작일/);
+});
+
+test('시작일 이전 적용 주문: 백화점이 아닌 경로로 바꾸면 해제', () => {
+    for (const x of [{ purchasePath: '온라인', purchasePathDetail: '더현대하이' }, { purchasePathDetail: '팝업' }]) {
+        const p = DSC.buildOrderFields({ ...oldApplied([['1캐럿', 1]]), ...x }, settings, { manual: '' });
+        assert.strictEqual(p.deptStoneApplied, false);
+        assert.strictEqual(p.deptStoneBasis, '백화점 주문 아님');
+    }
+});
+
+test('적용 이력이 없거나 해제된 시작일 이전 주문은 자동 적용하지 않음', () => {
+    const o = order([['1캐럿', 1]], OLD);
+    assert.strictEqual(DSC.buildOrderFields(o, settings, {}), null);
+    const p = DSC.buildOrderFields({ ...o, deptStoneApplied: false }, settings, {});
+    assert.strictEqual(p.deptStoneApplied, false);
+    assert.match(DSC.renderOrderBreakdownHtml(o, null, settings), /적용 시작일\(2026-11-12\) 이전 주문/);
+});
+
 (async () => {
     for (const [name, fn] of tests) {
         try { await fn(); passed++; } catch (e) { console.error(`FAIL ${name}\n  ${e.message}`); process.exitCode = 1; }

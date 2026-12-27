@@ -8,6 +8,7 @@
  *      (ERP 제품가격표 백화점이익 계산이 이미 이 값을 "나석분 매출 × (1 - 나석마진율)"로 쓰고 있어
  *       같은 의미의 값을 하나로 유지한다. 매장관리 앱은 이 필드를 읽지 않는다.)
  *    - 적용 시작일 `stoneCommissionEffectiveDate` (이 날짜 이전 주문은 자동 적용하지 않음 = 소급 없음).
+ *      단, 이미 적용된 주문(deptStoneApplied === true)은 날짜와 관계없이 유지·재계산한다 (2026-12-28).
  *
  * 2) 주문별 나석 결제 수수료
  *    - 백화점 오프라인 주문(구매경로상세에 '백화점')에서 한 알이 1캐럿 이상인 나석이 들어간 제품이면
@@ -277,7 +278,8 @@
             const isDept = this.isDepartmentOrder(order);
             const orderDate = this.toDateStr(order.orderDate);
             const effective = settings.effectiveDate || this.DEFAULT_EFFECTIVE_DATE;
-            const dateEligible = !!orderDate && orderDate >= effective;
+            // 이미 적용된 주문(소급 적용·수동 적용 포함)은 다시 저장해도 날짜 때문에 해제되지 않게 한다
+            const dateEligible = order.deptStoneApplied === true || (!!orderDate && orderDate >= effective);
             const auto = this.calcStonePaymentAuto(order, settings, productRates);
 
             const applied = isDept && (hasManual || (dateEligible && auto.amount > 0));
@@ -421,7 +423,7 @@
             if (!patch || patch.deptStoneApplied !== true) {
                 const auto = this.calcStonePaymentAuto(order, settings);
                 const date = this.toDateStr(order.orderDate);
-                const reason = date && date < settings.effectiveDate
+                const reason = order.deptStoneApplied !== true && date && date < settings.effectiveDate
                     ? `적용 시작일(${settings.effectiveDate}) 이전 주문 — 자동 적용하지 않습니다. 필요하면 아래 수동입력을 쓰세요.`
                     : `한 알이 1ct 이상인 나석 없음 (${auto.basis}) — 기존 방식으로 계산합니다.`;
                 return `<span style="color:#6b7280;">${reason}</span>`;
