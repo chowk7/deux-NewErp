@@ -8,8 +8,8 @@
  * - 설정: Firestore settings/installmentCommission.rates = { "0": 1.98, ..., "24": 14.07 } (단위 %).
  *   문서가 없거나 빠진 칸은 위 계산식 값을 쓴다. (가격 책정용 prices/settings.ownMallCommission 과는 별개)
  *
- * [그 외 채널] CHANNEL_RATES — 백화점 매장 25, 신세계V 27, SSG 28, 더현대닷컴 25.
- *   표에 없는 채널(더현대하이·쇼룸·지인·공구·반품 등)은 기본값이 없고 직접 입력한다.
+ * [그 외 채널] CHANNEL_RATES — 백화점 매장 25, 신세계V 27, SSG 28, 더현대닷컴 25, 더현대하이 25.
+ *   표에 없는 채널(쇼룸·지인·공구·반품 등)은 기본값이 없고 직접 입력한다.
  *
  * [공통]
  * - 신규 주문은 채널을 고르면 수수료율 칸이 자동으로 채워지고, 직접 고친 값(0 포함)은 채널을 바꿔도 유지한다.
@@ -34,7 +34,7 @@
     const VAT_PERCENT = 10;    // 부가세(%)
     // 자사몰 외 채널 기본 수수료율(%). 백화점 매장은 이름에 '백화점'이 들어간 오프라인 채널
     const DEPARTMENT_RATE = 25;
-    const CHANNEL_RATES = { '신세계V': 27, 'SSG': 28, '더현대닷컴': 25 };
+    const CHANNEL_RATES = { '신세계V': 27, 'SSG': 28, '더현대닷컴': 25, '더현대하이': 25 };
     const SETTINGS_COLLECTION = 'settings';
     const SETTINGS_DOC = 'installmentCommission';
     const ETC_LABEL = '기타';

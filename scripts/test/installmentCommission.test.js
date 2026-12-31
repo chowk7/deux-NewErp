@@ -45,13 +45,14 @@ test('설정표: 빠진 칸·잘못된 값은 계산식 값', () => {
     assert.strictEqual(n['0'], 1.98);
 });
 
-test('채널 기본 수수료율: 백화점 25 · 신세계V 27 · SSG 28 · 더현대닷컴 25, 나머지는 없음', () => {
+test('채널 기본 수수료율: 백화점 25 · 신세계V 27 · SSG 28 · 더현대닷컴 25 · 더현대하이 25, 나머지는 없음', () => {
     const r = (purchasePath, purchasePathDetail) => IC.channelRate({ purchasePath, purchasePathDetail });
     ['압구정본점', '무역점', '킨텍스점', '목동점'].forEach(b => assert.strictEqual(r('오프라인', `현대백화점 ${b}`), 25, b));
     assert.strictEqual(r('온라인', '신세계V'), 27);
     assert.strictEqual(r('온라인', 'SSG'), 28);
     assert.strictEqual(r('온라인', '더현대닷컴'), 25);
-    ['공식 온라인 스토어', '더현대하이', '쇼룸', '지인', '공구', '반품', '핸드아티', '주얼리쇼', '', undefined]
+    assert.strictEqual(r('온라인', '더현대하이'), 25);
+    ['공식 온라인 스토어', '쇼룸', '지인', '공구', '반품', '핸드아티', '주얼리쇼', '', undefined]
         .forEach(d => assert.strictEqual(r('온라인', d), null, String(d)));
     // 백화점 판정은 나석 분리 수수료와 같은 기준
     const DSC = require(path.resolve(__dirname, '../../js/modules/deptStoneCommission.js'));
@@ -77,7 +78,9 @@ test('CSV: 빈 수수료율만 채널 기본값, 자사몰 신규 행은 24개�
     assert.strictEqual(row({ purchasePathDetail: 'SSG', commissionRate: '' }).commissionRate, 28);
     assert.strictEqual(row({ purchasePathDetail: 'SSG', commissionRate: '0' }).commissionRate, '0');
     assert.strictEqual(row({ purchasePathDetail: 'SSG', commissionRate: '13' }).commissionRate, '13');
-    assert.strictEqual(row({ purchasePathDetail: '더현대하이', commissionRate: '' }).commissionRate, '');
+    assert.strictEqual(row({ purchasePathDetail: '더현대하이', commissionRate: '' }).commissionRate, 25);
+    assert.strictEqual(row({ purchasePathDetail: '더현대하이', commissionRate: '0' }).commissionRate, '0', '기존 0% 재업로드 유지');
+    assert.strictEqual(row({ purchasePathDetail: '쇼룸', commissionRate: '' }).commissionRate, '');
     const own = row({ purchasePathDetail: OWN, commissionRate: '', installmentMonths: '' });
     assert.strictEqual(own.installmentMonths, 24);
     assert.strictEqual(own.commissionRate, 14);
@@ -116,7 +119,8 @@ test('신규 폼: 채널을 바꾸면 기본값도 바뀌고, 기본값 없는 �
     f.channel('오프라인', '현대백화점 무역점'); assert.strictEqual(String(f.rateInput.value), '25');
     assert.strictEqual(f.wrap.style.display, 'none');
     f.channel('온라인', 'SSG'); assert.strictEqual(String(f.rateInput.value), '28');
-    f.channel('온라인', '더현대하이'); assert.strictEqual(String(f.rateInput.value), '');
+    f.channel('온라인', '더현대하이'); assert.strictEqual(String(f.rateInput.value), '25');
+    f.channel('온라인', '쇼룸'); assert.strictEqual(String(f.rateInput.value), '');
 });
 
 test('신규 폼: 직접 고친 값(0 포함)은 채널을 바꿔도 유지, 비우면 다시 자동', () => {
@@ -157,6 +161,15 @@ test('기존 주문 폼: 열기만 하면 그대로, 채널을 바꾸면 기본�
     d.channel('오프라인', '현대백화점 목동점'); assert.strictEqual(d.rateInput.value, '20');
     d.channel('오프라인', '지인'); assert.strictEqual(d.rateInput.value, '20', '기본값 없는 채널은 기존 값 유지');
     d.channel('온라인', OWN); assert.strictEqual(d.monthsSelect.value, '24'); assert.strictEqual(String(d.rateInput.value), '14.07');
+});
+
+test('기존 더현대하이 0% 주문: 열어서 다른 칸만 고쳐 저장해도 0% 유지', () => {
+    const original = { purchasePath: '온라인', purchasePathDetail: '더현대하이', commissionRate: 0 };
+    const f = form({ path: '온라인', detail: '더현대하이', rate: 0 });
+    assert.strictEqual(f.rateInput.value, '0');
+    const out = IC.applyToEditedOrder({ ...original, commissionRate: f.rateInput.value, remark: '메모' }, original, 'DEL');
+    assert.strictEqual(parseFloat(out.commissionRate), 0);
+    assert.ok(!('installmentMonths' in out));
 });
 
 test('표시: 자사몰 개월수 없음 → 기타, 자사몰 아님 → 빈값', () => {
