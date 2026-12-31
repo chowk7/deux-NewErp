@@ -11,7 +11,7 @@ const test = (name, fn) => tests.push([name, fn]);
 const OWN = '공식 온라인 스토어';
 
 // 설정표 예: 0~2개월 3%, 3~12개월 8%, 13~24개월 14%
-const rates = IC.normalizeRates(Object.fromEntries(IC.MONTHS.map(m => [m, m <= 2 ? 3 : m <= 12 ? 8 : 14])), 13);
+const rates = IC.normalizeRates(Object.fromEntries(IC.MONTHS.map(m => [m, m <= 2 ? 3 : m <= 12 ? 8 : 14])));
 
 test('자사몰 판정은 구매경로상세 공식 온라인 스토어만', () => {
     assert.strictEqual(IC.isOwnMall({ purchasePathDetail: OWN }), true);
@@ -29,14 +29,134 @@ test('개월수 정규화 0~24 정수만', () => {
         assert.strictEqual(IC.normalizeMonths(v), null, String(v)));
 });
 
-test('기본표는 모든 개월수 같은 값, 빠진 칸은 기본값', () => {
-    const d = IC.defaultRates(13);
-    assert.strictEqual(Object.keys(d).length, 25);
-    assert.ok(Object.values(d).every(v => v === 13));
-    const n = IC.normalizeRates({ 24: '14.5', 3: 'x', 0: -1 }, 13);
+test('기본표: (카드사 수수료 + 1.8) × 1.1 을 0~24 전부 손계산 값과 대조', () => {
+    const expected = {
+        0: 1.98, 1: 1.98, 2: 3.12, 3: 3.83, 4: 4.37, 5: 5.10, 6: 5.37, 7: 5.85, 8: 6.34, 9: 6.82, 10: 7.45, 11: 7.95, 12: 8.45,
+        13: 8.94, 14: 9.44, 15: 9.94, 16: 10.44, 17: 10.93, 18: 11.43, 19: 11.58, 20: 12.07, 21: 12.54, 22: 13.02, 23: 13.51, 24: 14.07
+    };
+    assert.deepStrictEqual(IC.defaultRates(), Object.fromEntries(Object.entries(expected)));
+    assert.strictEqual(IC.rateFor(24), 14.07);
+});
+
+test('설정표: 빠진 칸·잘못된 값은 계산식 값', () => {
+    const n = IC.normalizeRates({ 24: '14.5', 3: 'x', 0: -1 });
     assert.strictEqual(n['24'], 14.5);
-    assert.strictEqual(n['3'], 13);
-    assert.strictEqual(n['0'], 13);
+    assert.strictEqual(n['3'], 3.83);
+    assert.strictEqual(n['0'], 1.98);
+});
+
+test('채널 기본 수수료율: 백화점 25 · 신세계V 27 · SSG 28 · 더현대닷컴 25, 나머지는 없음', () => {
+    const r = (purchasePath, purchasePathDetail) => IC.channelRate({ purchasePath, purchasePathDetail });
+    ['압구정본점', '무역점', '킨텍스점', '목동점'].forEach(b => assert.strictEqual(r('오프라인', `현대백화점 ${b}`), 25, b));
+    assert.strictEqual(r('온라인', '신세계V'), 27);
+    assert.strictEqual(r('온라인', 'SSG'), 28);
+    assert.strictEqual(r('온라인', '더현대닷컴'), 25);
+    ['공식 온라인 스토어', '더현대하이', '쇼룸', '지인', '공구', '반품', '핸드아티', '주얼리쇼', '', undefined]
+        .forEach(d => assert.strictEqual(r('온라인', d), null, String(d)));
+    // 백화점 판정은 나석 분리 수수료와 같은 기준
+    const DSC = require(path.resolve(__dirname, '../../js/modules/deptStoneCommission.js'));
+    [['오프라인', '현대백화점 무역점'], ['온라인', '현대백화점 무역점'], ['오프라인', '쇼룸'], ['', '현대백화점 목동점']].forEach(([p, d]) => {
+        const o = { purchasePath: p, purchasePathDetail: d };
+        assert.strictEqual(IC.channelRate(o) === 25, DSC.isDepartmentOrder(o), `${p}/${d}`);
+    });
+});
+
+test('신규 저장: 빈 수수료율만 채널 기본값, 0·직접 입력은 유지', () => {
+    const save = (detail, commissionRate) => IC.applyToNewOrder(
+        { purchasePath: '오프라인', purchasePathDetail: detail, commissionRate }, rates, { keepRate: true }).commissionRate;
+    assert.strictEqual(save('현대백화점 무역점', ''), 25);
+    assert.strictEqual(save('현대백화점 무역점', null), 25);
+    assert.strictEqual(save('현대백화점 무역점', '0'), '0');
+    assert.strictEqual(save('현대백화점 무역점', 20), 20);
+    assert.strictEqual(save('쇼룸', ''), '', '기본값 없는 채널은 그대로');
+    assert.strictEqual(IC.applyToNewOrder({ purchasePathDetail: OWN, commissionRate: '0' }, rates, { keepRate: true }).commissionRate, 0);
+});
+
+test('CSV: 빈 수수료율만 채널 기본값, 자사몰 신규 행은 24개월', () => {
+    const row = (o) => IC.applyToCsvRow({ purchasePath: '온라인', ...o }, rates);
+    assert.strictEqual(row({ purchasePathDetail: 'SSG', commissionRate: '' }).commissionRate, 28);
+    assert.strictEqual(row({ purchasePathDetail: 'SSG', commissionRate: '0' }).commissionRate, '0');
+    assert.strictEqual(row({ purchasePathDetail: 'SSG', commissionRate: '13' }).commissionRate, '13');
+    assert.strictEqual(row({ purchasePathDetail: '더현대하이', commissionRate: '' }).commissionRate, '');
+    const own = row({ purchasePathDetail: OWN, commissionRate: '', installmentMonths: '' });
+    assert.strictEqual(own.installmentMonths, 24);
+    assert.strictEqual(own.commissionRate, 14);
+    const etc = row({ purchasePathDetail: OWN, commissionRate: '0', installmentMonths: '기타' });
+    assert.ok(!('installmentMonths' in etc));
+    assert.strictEqual(etc.commissionRate, '0');
+});
+
+// ── 폼 연결 (가짜 입력 요소) ──
+function fakeEl(value = '') {
+    const handlers = {};
+    return {
+        value: String(value), style: {}, disabled: false,
+        ownerDocument: { createElement: () => ({ style: {}, textContent: '' }) },
+        insertAdjacentElement(_, el) { this.hint = el; },
+        addEventListener(t, fn) { (handlers[t] ||= []).push(fn); },
+        set(v, type) { this.value = String(v); (handlers[type] || []).forEach(fn => fn()); }
+    };
+}
+function form({ path: p = '', detail = '', months = '', rate = '' }, opts) {
+    const f = { pathSelect: fakeEl(p), detailSelect: fakeEl(detail), monthsSelect: fakeEl(months), rateInput: fakeEl(rate), wrap: fakeEl() };
+    f.binding = IC.bindForm(f, opts);
+    f.channel = (path2, d) => { f.pathSelect.value = path2; f.detailSelect.set(d, 'change'); };
+    f.months = (m) => f.monthsSelect.set(m, 'change');
+    f.type = (v) => f.rateInput.set(v, 'input');
+    return f;
+}
+
+test('신규 폼: 채널을 바꾸면 기본값도 바뀌고, 기본값 없는 채널은 자동값을 지운다', () => {
+    IC._state.rates = null;
+    const f = form({ months: 24 }, { isNew: true });
+    assert.strictEqual(f.rateInput.value, '');
+    f.channel('온라인', OWN); assert.strictEqual(String(f.rateInput.value), '14.07');
+    assert.strictEqual(f.wrap.style.display, '');
+    f.months(6); assert.strictEqual(String(f.rateInput.value), '5.37');
+    f.channel('오프라인', '현대백화점 무역점'); assert.strictEqual(String(f.rateInput.value), '25');
+    assert.strictEqual(f.wrap.style.display, 'none');
+    f.channel('온라인', 'SSG'); assert.strictEqual(String(f.rateInput.value), '28');
+    f.channel('온라인', '더현대하이'); assert.strictEqual(String(f.rateInput.value), '');
+});
+
+test('신규 폼: 직접 고친 값(0 포함)은 채널을 바꿔도 유지, 비우면 다시 자동', () => {
+    const f = form({ months: 24 }, { isNew: true });
+    f.channel('온라인', 'SSG'); f.type('0');
+    f.channel('오프라인', '현대백화점 무역점'); assert.strictEqual(f.rateInput.value, '0');
+    f.type(''); f.channel('온라인', '신세계V'); assert.strictEqual(String(f.rateInput.value), '27');
+});
+
+test('신규 폼: 자사몰은 직접 고친 뒤 개월수를 바꾸면 다시 계산, 이후 또 수정 가능', () => {
+    const f = form({ path: '온라인', detail: OWN, months: 24 }, { isNew: true });
+    assert.strictEqual(String(f.rateInput.value), '14.07');
+    f.type('9'); f.months(12); assert.strictEqual(String(f.rateInput.value), '8.45');
+    f.type('9.9'); assert.strictEqual(f.binding.isRateTouched(), true);
+});
+
+test('다시 연 입력값(restored): 직접 고친 0 을 덮지 않고, 빈값은 기본값', () => {
+    const f = form({ path: '온라인', detail: OWN, months: 24, rate: 0 }, { isNew: true, restored: true });
+    assert.strictEqual(f.rateInput.value, '0');
+    f.channel('온라인', 'SSG'); assert.strictEqual(f.rateInput.value, '0');
+    const g = form({ path: '온라인', detail: OWN, months: 24 }, { isNew: true, restored: true });
+    assert.strictEqual(String(g.rateInput.value), '14.07');
+});
+
+test('기존 주문 폼: 열기만 하면 그대로, 채널을 바꾸면 기본값, 되돌리면 저장된 값', () => {
+    const f = form({ path: '온라인', detail: OWN, months: 24, rate: 14 });
+    assert.strictEqual(f.rateInput.value, '14');
+    f.channel('온라인', 'SSG'); assert.strictEqual(String(f.rateInput.value), '28');
+    f.channel('온라인', OWN); assert.strictEqual(String(f.rateInput.value), '14');
+    f.months(12); assert.strictEqual(String(f.rateInput.value), '8.45');
+    // 개월수 없는 '기타' 주문
+    const e = form({ path: '온라인', detail: OWN, months: '', rate: '7.000000000000001' });
+    assert.strictEqual(e.rateInput.value, '7.000000000000001');
+    e.months(3); assert.strictEqual(String(e.rateInput.value), '3.83');
+    e.months(''); assert.strictEqual(e.rateInput.value, '7.000000000000001');
+    // 백화점 20% 로 저장된 주문을 다른 백화점 지점으로
+    const d = form({ path: '오프라인', detail: '현대백화점 무역점', months: '', rate: 20 });
+    d.channel('오프라인', '현대백화점 목동점'); assert.strictEqual(d.rateInput.value, '20');
+    d.channel('오프라인', '지인'); assert.strictEqual(d.rateInput.value, '20', '기본값 없는 채널은 기존 값 유지');
+    d.channel('온라인', OWN); assert.strictEqual(d.monthsSelect.value, '24'); assert.strictEqual(String(d.rateInput.value), '14.07');
 });
 
 test('표시: 자사몰 개월수 없음 → 기타, 자사몰 아님 → 빈값', () => {

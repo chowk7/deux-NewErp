@@ -36,9 +36,10 @@ window.SalesManagementModule = {
         { key: 'purchasePathDetail', label: '구매경로상세', type: 'select', defaultRequired: false,
           options: [] },
         { key: 'salesman',        label: '판매직원',      type: 'text',   defaultRequired: false },
-        { key: 'commissionRate',  label: '수수료율(%)',   type: 'number', defaultRequired: false },
         // 자사몰(공식 온라인 스토어) 할부 개월수 0~24 — 없으면 '기타'(기존 주문). js/modules/installmentCommission.js
         { key: 'installmentMonths', label: '할부개월(자사몰)', type: 'installment', defaultRequired: false },
+        // 채널·할부 개월수에 따라 자동 입력, 직접 수정 가능 (installmentCommission.js)
+        { key: 'commissionRate',  label: '수수료율(%)',   type: 'number', defaultRequired: false },
         { key: 'recipient',       label: '수령인',        type: 'text',   defaultRequired: false },
         // 고객(구매자) 핸드폰 번호 — 수동 입력·수정 시 항상 필수 (2026-12-11, js/modules/phoneGuard.js). 예전 CSV 헤더 '연락처'도 읽음
         { key: 'phone',           label: '고객(구매자) 핸드폰 번호', type: 'text', defaultRequired: true, alwaysRequired: true, aliases: ['연락처'] },
@@ -541,7 +542,7 @@ window.SalesManagementModule = {
                                         return `
                                             <div style="display: flex; flex-direction: column; gap: 2px;">
                                                 <label style="font-size: 12px; color: #666;">${f.label}${isRequired ? ' *' : ''}</label>
-                                                <input type="number" name="order_${idx}_${f.key}" value="${val}" style="padding: 6px; border: 1px solid #ccc; border-radius: 4px;">
+                                                <input type="number" step="any" name="order_${idx}_${f.key}" value="${val}" style="padding: 6px; border: 1px solid #ccc; border-radius: 4px;">
                                             </div>
                                         `;
                                     } else {
@@ -591,7 +592,7 @@ window.SalesManagementModule = {
 
         this.initDetailedSyncPurchasePathFields(wrapper, orders);
 
-        // 자사몰 할부 개월수 ↔ 수수료율 (공식 온라인 스토어 선택 시에만 표시)
+        // 채널·자사몰 할부 개월수 → 수수료율 자동 입력
         this._syncInstallmentBindings = [];
         if (window.InstallmentCommission) {
             await window.InstallmentCommission.loadRates(true);
@@ -599,6 +600,7 @@ window.SalesManagementModule = {
                 const monthsSelect = wrapper.querySelector(`[name="order_${idx}_installmentMonths"]`);
                 const purchaseSelect = wrapper.querySelector(`[name="order_${idx}_purchasePath"]`);
                 const binding = window.InstallmentCommission.bindForm({
+                    pathSelect: purchaseSelect,
                     detailSelect: wrapper.querySelector(`[name="order_${idx}_purchasePathDetail"]`),
                     monthsSelect,
                     rateInput: wrapper.querySelector(`[name="order_${idx}_commissionRate"]`),
@@ -704,7 +706,9 @@ window.SalesManagementModule = {
                 self.ORDER_FIELDS.filter(f => f.type !== 'status' && f.type !== 'computed').forEach(f => {
                     const input = document.querySelector(`[name="order_${idx}_${f.key}"]`);
                     if (input) {
-                        if (f.type === 'number') {
+                        if (f.key === 'commissionRate') {
+                            updated[f.key] = input.value; // 빈값과 0 을 구분해야 해서 아래 기본값 적용 후 숫자로 바꾼다
+                        } else if (f.type === 'number') {
                             updated[f.key] = parseFloat(input.value) || 0;
                         } else if (f.type === 'date') {
                             updated[f.key] = input.value
@@ -736,7 +740,7 @@ window.SalesManagementModule = {
                 // 이미지 필드 제거 (별도 업데이트 했으므로)
                 delete updated.photos;
 
-                // 자사몰 할부 개월수: 미선택 시 24, 수수료율 칸 값 유지(비면 개월수별 수수료율). 자사몰 아니면 필드 없음
+                // 자사몰 할부 개월수: 미선택 시 24, 수수료율 칸 값 유지(비면 채널·개월수별 기본값). 자사몰 아니면 필드 없음
                 const IC = window.InstallmentCommission;
                 if (IC) {
                     const patched = IC.applyToNewOrder(updated, IC.cachedRates(), { keepRate: true });
@@ -745,6 +749,7 @@ window.SalesManagementModule = {
                 } else {
                     delete updated.installmentMonths;
                 }
+                updated.commissionRate = parseFloat(updated.commissionRate) || 0;
                 
                 return {
                     ...updated,
@@ -967,6 +972,7 @@ window.SalesManagementModule = {
                             purchaseSelect?.value || order.purchasePath || '온라인',
                             savedValue
                         );
+                        this._syncInstallmentBindings?.[idx]?.sync(true);
                     } catch (error) {
                         console.error('[SalesManagement] 구매경로상세 신규 저장 실패:', error);
                         window.Utils.showNotification('구매경로상세 저장 실패: ' + error.message, 'error');
@@ -2026,7 +2032,7 @@ window.SalesManagementModule = {
                         ? `<select name="${f.key}" id="installmentMonthsSelect">
                                 ${IC.optionsHtml(order ? order.installmentMonths : null, { allowEtc: !!order && !hasMonths })}
                            </select>
-                           <small style="color:#6b7280;font-size:0.75rem;">공식 온라인 스토어만 · 고르면 수수료율 자동 입력</small>`
+                           <small style="color:#6b7280;font-size:0.75rem;">개월수를 고르면 수수료율이 자동으로 계산됩니다</small>`
                         : '';
                 } else if (f.key === 'purchasePathDetail') {
                     input = `<select name="${f.key}" class="purchase-detail-select">
@@ -2056,6 +2062,10 @@ window.SalesManagementModule = {
                     input = `<input type="tel" name="phone" value="${String(val).replace(/"/g, '&quot;')}"
                                 inputmode="tel" autocomplete="off" placeholder="예) 010-1234-5678" required
                                 oninvalid="this.setCustomValidity(this.value.trim() ? '' : '고객 핸드폰 번호를 입력해 주세요')" oninput="this.setCustomValidity('')">`;
+                } else if (f.key === 'commissionRate') {
+                    // 채널·할부 개월수에 따라 자동 입력. step=any: 소수 자릿수가 긴 기존 값도 저장이 막히지 않게
+                    input = `<input type="number" name="${f.key}" value="${val}" step="any" min="0" max="100"
+                                ${isRequired ? 'required' : ''}>`;
                 } else if (f.key === 'size') {
                     // 사이즈: 예시 표시
                     input = `<input type="${f.type}" name="${f.key}" value="${val}"
@@ -2103,7 +2113,7 @@ window.SalesManagementModule = {
             </div>
         </div>`;
 
-        // 자사몰 할부 개월수 ↔ 수수료율 자동 입력 (모달 생성 후 연결)
+        // 채널·자사몰 할부 개월수 → 수수료율 자동 입력 (모달 생성 후 연결)
         let installmentBinding = null;
         if (window.InstallmentCommission) await window.InstallmentCommission.loadRates(true);
 
@@ -2182,21 +2192,23 @@ window.SalesManagementModule = {
                     }
                 }
 
-                ['orderAmount','salesAmount','commissionRate','length'].forEach(k => {
+                ['orderAmount','salesAmount','length'].forEach(k => {
                     if (data[k] !== undefined) data[k] = parseFloat(data[k]) || 0;
                 });
 
-                // 자사몰 할부 개월수: 신규는 미선택 시 24개월 + 개월수별 수수료율, 수정은 '기타'면 필드를 건드리지 않음
+                // 수수료율: 화면에 보이는 값 그대로 저장. 신규에서 비어 있으면 채널·개월수별 기본값 (0 은 입력한 값)
+                // 자사몰 할부 개월수: 신규는 미선택 시 24개월, 수정은 '기타'면 필드를 건드리지 않음
                 const IC = window.InstallmentCommission;
                 if (IC) {
                     const patched = orderId
                         ? IC.applyToEditedOrder(data, order, firebase.firestore.FieldValue.delete())
-                        : IC.applyToNewOrder(data, IC.cachedRates(), { keepRate: !!installmentBinding?.isRateTouched() });
+                        : IC.applyToNewOrder(data, IC.cachedRates(), { keepRate: true });
                     Object.keys(data).forEach(k => { if (!(k in patched)) delete data[k]; });
                     Object.assign(data, patched);
                 } else {
                     delete data.installmentMonths;
                 }
+                if (data.commissionRate !== undefined) data.commissionRate = parseFloat(data.commissionRate) || 0;
 
                 // 이미지 Firebase Storage 업로드 및 경로 저장
                 const images = {};
@@ -2695,6 +2707,7 @@ window.SalesManagementModule = {
         if (window.InstallmentCommission) {
             const monthsSelect = wrapper.querySelector('#installmentMonthsSelect');
             installmentBinding = window.InstallmentCommission.bindForm({
+                pathSelect: wrapper.querySelector('[name="purchasePath"]'),
                 detailSelect: wrapper.querySelector('[name="purchasePathDetail"]'),
                 monthsSelect,
                 rateInput: wrapper.querySelector('[name="commissionRate"]'),
@@ -2722,6 +2735,8 @@ window.SalesManagementModule = {
                                 value
                             );
                             updatePurchasePathDetailOptions(purchaseSelect?.value || '', savedValue);
+                            installmentBinding?.sync(true);
+                            updateDeptStoneSummary();
                         } catch (error) {
                             console.error('[SalesManagement] 구매경로상세 신규 저장 실패:', error);
                             window.Utils.showNotification('구매경로상세 저장 실패: ' + error.message, 'error');
@@ -3184,8 +3199,7 @@ window.SalesManagementModule = {
                     const d = new Date(row.orderDate);
                     row.orderDate = isNaN(d) ? null : firebase.firestore.Timestamp.fromDate(d);
                 }
-                // 할부 개월수: 빈값·'기타'는 필드 없음(기본 24 적용 안 함 — CSV 는 기존 데이터 재업로드에 쓰임)
-                // 수수료율 칸이 비어 있으면 개월수별 수수료율 (숫자 변환 전에 판단)
+                // 수수료율 칸이 비어 있으면 채널·개월수별 기본값 (숫자 변환 전에 판단). 값이 있거나 '기타'인 기존 데이터는 그대로
                 if (window.InstallmentCommission) window.InstallmentCommission.applyToCsvRow(row, window.InstallmentCommission.cachedRates());
                 else delete row.installmentMonths;
                 ['orderAmount','salesAmount','commissionRate'].forEach(k => {
@@ -3353,8 +3367,7 @@ window.SalesManagementModule = {
                             }
                         });
 
-                        // 할부 개월수: 빈값·'기타'는 필드 없음 (기존 데이터 재업로드 시 24로 바뀌지 않도록)
-                        // 수수료율 칸이 비어 있으면 개월수별 수수료율 (숫자 변환 전에 판단)
+                        // 수수료율 칸이 비어 있으면 채널·개월수별 기본값 (숫자 변환 전에 판단). 값이 있거나 '기타'인 기존 데이터는 그대로
                         if (window.InstallmentCommission) window.InstallmentCommission.applyToCsvRow(row, window.InstallmentCommission.cachedRates());
                         else delete row.installmentMonths;
 
