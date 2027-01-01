@@ -32,12 +32,13 @@ window.InventoryManagementModule = {
     // ===== 매장관리 app.js와 같은 값 (바꾸면 매장관리 화면과 어긋나므로 함께 맞출 것) =====
     COLOR_OPTIONS:    ['14K화이트', '14K옐로우', '14K로즈', '18K화이트', '18K옐로우', '18K로즈', '기타'],
     CATEGORY_OPTIONS: ['반지', '팔찌', '목걸이', '귀걸이', '기타'],
-    STATUS_OPTIONS:   ['입고중', '출고중', '판매용재고', '재작업', '재판매'],   // 선택 가능한 상태 ('삭제'는 삭제 버튼으로만)
+    STATUS_OPTIONS:   ['입고중', '출고중', '대표님 소유', '판매용재고', '재작업', '재판매'],   // 선택 가능한 상태 ('삭제'는 삭제 버튼으로만)
     DELETED_STATUS:   '삭제',
     HIDDEN_STATUSES:  ['재작업', '재판매', '삭제'],
     STATUS_STYLE: {
         '입고중':    { bg: '#dbeafe', color: '#1e40af' },
         '출고중':    { bg: '#fef3c7', color: '#92400e' },
+        '대표님 소유': { bg: '#fce7f3', color: '#9d174d' },
         '판매용재고': { bg: '#dcfce7', color: '#166534' },
         '재작업':   { bg: '#f3f4f6', color: '#6b7280' },
         '재판매':   { bg: '#ede9fe', color: '#6d28d9' },
