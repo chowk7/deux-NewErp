@@ -52,7 +52,6 @@ window.ManufacturingCostsModule = {
     searchQuery: '',
     columnFilters: {},
     mfgColumnFilterApplyTimer: null,
-    isMfgFilterComposing: false,
     mfgSortState: { column: 'orderDate', direction: 'desc' },
     // 휴대폰 10건씩 (2026-12-18): partialCosts=true 이면 allCosts 에 주문일 최신순 앞부분만 있다 (js/mobilePaging.js)
     partialCosts: false,
@@ -284,7 +283,6 @@ window.ManufacturingCostsModule = {
         if (this.mfgColumnFilterApplyTimer) clearTimeout(this.mfgColumnFilterApplyTimer);
         this.mfgColumnFilterApplyTimer = setTimeout(() => {
             this.mfgColumnFilterApplyTimer = null;
-            if (this.isMfgFilterComposing) return;
             this.applyMfgColumnFiltersNow();
         }, 200);
     },
@@ -579,19 +577,9 @@ window.ManufacturingCostsModule = {
                     }
                 });
                 filterCells.push('<th></th>');
-                filterRow.innerHTML = filterCells.join('');
-                filterRow.querySelectorAll('[data-filter-column]').forEach((input) => {
+                window.Utils.updateFilterRow(filterRow, filterCells.join(''), (input) => {
                     const eventName = input.tagName === 'SELECT' ? 'change' : 'input';
-                    input.addEventListener('compositionstart', () => {
-                        this.isMfgFilterComposing = true;
-                    });
-                    input.addEventListener('compositionend', (e) => {
-                        this.isMfgFilterComposing = false;
-                        this.columnFilters[e.target.dataset.filterColumn] = e.target.value || '';
-                        this.scheduleMfgColumnFilterApply();
-                    });
                     input.addEventListener(eventName, (e) => {
-                        if (eventName === 'input' && this.isMfgFilterComposing) return;
                         this.columnFilters[e.target.dataset.filterColumn] = e.target.value || '';
                         if (eventName === 'change') {
                             this.applyMfgColumnFiltersNow();

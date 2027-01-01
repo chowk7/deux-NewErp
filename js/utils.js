@@ -828,6 +828,33 @@ window.Utils = {
     },
 
     /**
+     * 표 머리글의 열 필터 줄 갱신.
+     * 열 구성이 그대로면 입력칸을 다시 만들지 않는다 — 다시 만들면 입력 중이던 칸의 커서와 한글 조합이 끊긴다 (2027-01-02)
+     * @param {HTMLElement} row - 필터 줄 <tr>
+     * @param {string} html - 새로 그릴 셀들 (data-filter-column 입력칸 포함)
+     * @param {(input: HTMLElement) => void} bind - 새로 만든 입력칸에 이벤트 연결
+     */
+    updateFilterRow(row, html, bind) {
+        const next = document.createElement('tr');
+        next.innerHTML = html;
+        const inputsOf = (tr) => [...tr.querySelectorAll('[data-filter-column]')];
+        const layout = (tr) => tr.cells.length + '|' + inputsOf(tr).map(el => `${el.tagName}:${el.dataset.filterColumn}`).join(',');
+        if (!row.cells.length || layout(row) !== layout(next)) {
+            row.innerHTML = html;
+            inputsOf(row).forEach(bind);
+            return;
+        }
+        const fresh = inputsOf(next);
+        inputsOf(row).forEach((el, i) => {
+            if (el === document.activeElement) return; // 입력 중인 칸은 그대로 둔다
+            if (el.value !== fresh[i].value) el.value = fresh[i].value;
+            const list = el.parentElement.querySelector('datalist');
+            const freshList = fresh[i].parentElement.querySelector('datalist');
+            if (list && freshList && list.innerHTML !== freshList.innerHTML) list.innerHTML = freshList.innerHTML;
+        });
+    },
+
+    /**
      * 테이블 헤더에 열 크기 조절 핸들을 추가합니다.
      * @param {HTMLTableElement} table
      */

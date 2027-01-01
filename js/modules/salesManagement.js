@@ -88,7 +88,6 @@ window.SalesManagementModule = {
     searchQuery: '',
     columnFilters: {},
     columnFilterApplyTimer: null,
-    isOrderFilterComposing: false,
     showUndeliveredOnly: false,
     cancelFilter: 'all', // 'all' 전체 | 'active' 정상 주문만 | 'canceled' 구매취소 내역
     orderSortState: { column: 'orderDate', direction: 'desc' },
@@ -1163,7 +1162,6 @@ window.SalesManagementModule = {
         if (this.columnFilterApplyTimer) clearTimeout(this.columnFilterApplyTimer);
         this.columnFilterApplyTimer = setTimeout(() => {
             this.columnFilterApplyTimer = null;
-            if (this.isOrderFilterComposing) return;
             this.applyOrderColumnFiltersNow();
         }, 200);
     },
@@ -1734,18 +1732,8 @@ window.SalesManagementModule = {
             });
             extraCancelCols.forEach(() => filterCells.push('<th></th>'));
             filterCells.push('<th></th><th></th>');
-            filterRow.innerHTML = filterCells.join('');
-            filterRow.querySelectorAll('[data-filter-column]').forEach((input) => {
-                input.addEventListener('compositionstart', () => {
-                    this.isOrderFilterComposing = true;
-                });
-                input.addEventListener('compositionend', (e) => {
-                    this.isOrderFilterComposing = false;
-                    this.columnFilters[e.target.dataset.filterColumn] = e.target.value || '';
-                    this.scheduleOrderColumnFilterApply();
-                });
+            window.Utils.updateFilterRow(filterRow, filterCells.join(''), (input) => {
                 input.addEventListener('input', (e) => {
-                    if (this.isOrderFilterComposing) return;
                     this.columnFilters[e.target.dataset.filterColumn] = e.target.value || '';
                     this.scheduleOrderColumnFilterApply();
                 });
