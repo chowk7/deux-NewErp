@@ -800,7 +800,7 @@ window.InventoryManagementModule = {
                 const now = new Date();
                 batch.set(db.collection(this.COL_ITEMS).doc(id), {
                     id, productName: e.productName, category: e.category, color: e.color, size: e.size,
-                    status: e.status, notes: e.notes, createdAt: now, updatedAt: now, updatedBy: performer,
+                    quantity: 1, status: e.status, notes: e.notes, createdAt: now, updatedAt: now, updatedBy: performer,
                     ...(e.weight !== null && e.weight !== undefined && !Number.isNaN(e.weight) ? { productWeight: e.weight } : {}),
                     ...(this.isHidden(e.status) ? { hiddenAt: now, hiddenAtManual: false } : {}),
                 });
