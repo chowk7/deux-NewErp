@@ -100,7 +100,8 @@ function assertPreserved(before, after) {
         const items = db.dump('popup_inventory_items');
         assert.strictEqual(Object.keys(items).length, 1);
         const item = items[res.inventoryId];
-        assert.deepStrictEqual(Object.keys(item).sort(), ['category', 'color', 'createdAt', 'id', 'notes', 'productName', 'size', 'status', 'updatedAt', 'updatedBy'].sort());
+        assert.deepStrictEqual(Object.keys(item).sort(), ['category', 'color', 'createdAt', 'id', 'notes', 'productName', 'quantity', 'size', 'status', 'updatedAt', 'updatedBy'].sort());
+        assert.strictEqual(item.quantity, 1);
         assert.strictEqual(item.id, res.inventoryId);
         assert.strictEqual(item.status, '판매용재고');
         assert.strictEqual(item.category, '목걸이');

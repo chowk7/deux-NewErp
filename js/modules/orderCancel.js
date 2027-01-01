@@ -104,6 +104,7 @@
             category: mapCategory(order.category),
             color: String(order.color || '').trim(),
             size: String(order.size || '').trim(),
+            quantity: 1, // 재고 1건 = 실물 1개
             status: INV_STATUS_ON_CREATE,
             notes: `구매취소 재입고: 주문번호 ${orderNo}`,
             createdAt: now,
